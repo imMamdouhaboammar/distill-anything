@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { version } from "../../package.json";
 import { evaluateDistillHook } from "../../hooks/distill-hook";
 import { executeMcpTool, MCP_TOOLS } from "../../src/mcp/server";
 import { verifySkillDirectory } from "../../src/mcp/verify";
@@ -49,6 +50,24 @@ describe("distill-anything plugin bundle", () => {
     expect(existsSync(join(REPO_ROOT, "skills/distill-scan-org/SKILL.md"))).toBe(true);
     expect(existsSync(join(REPO_ROOT, "skills/distill-merge/SKILL.md"))).toBe(true);
     expect(existsSync(join(REPO_ROOT, "skills/distill-verify/SKILL.md"))).toBe(true);
+  });
+
+  test("MCP initialize advertises the installed package version", () => {
+    const request = { jsonrpc: "2.0", id: 1, method: "initialize" };
+    const server = Bun.spawnSync([process.execPath, join(REPO_ROOT, "bin/mcp-server.ts")], {
+      stdin: Buffer.from(JSON.stringify(request) + "\n"),
+      stdout: "pipe",
+      stderr: "pipe",
+      timeout: 5_000,
+    });
+
+    expect(server.exitCode).toBe(0);
+    const response: unknown = JSON.parse(server.stdout.toString());
+    expect(response).toMatchObject({
+      jsonrpc: "2.0",
+      id: 1,
+      result: { serverInfo: { name: "distill-anything", version } },
+    });
   });
 
   test("MCP server exposes all distill tools and executes distill_dry_run + distill_verify_skill", async () => {

@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 import { createInterface } from "node:readline";
 import { z } from "zod";
+import { version } from "../package.json";
 import { executeMcpTool, MCP_TOOLS } from "../src/mcp/server";
 import { verifySkillDirectory } from "../src/mcp/verify";
 
@@ -56,7 +57,7 @@ async function main(): Promise<void> {
         writeResponse(req.id, {
           protocolVersion: "2024-11-05",
           capabilities: { tools: {} },
-          serverInfo: { name: "distill-anything", version: "2.0.0" },
+          serverInfo: { name: "distill-anything", version },
         });
         break;
 
