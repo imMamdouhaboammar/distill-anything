@@ -445,10 +445,13 @@ All shared flags (`--out`, `--name`, `--subpath`, `--model`, `--judge-model`, `-
 | Variable | Description |
 | :--- | :--- |
 | `DISTILL_CODEX_PATH` | Override path to the `codex` binary. |
+| `DISTILL_CODEX_TIMEOUT_MS` | Overall Codex call deadline in milliseconds, including retries (default: 900000). |
 | `DISTILL_CONFIG_PATH` | Override config file path (default: `~/.config/distill-anything/config.json`). |
 | `DISTILL_MODEL` | Default model for non-interactive (non-TTY) environments. |
 | `DISTILL_REASONING` | Default reasoning effort for non-interactive environments. |
 | `DISTILL_PRICING_JSON` | JSON override for per-model token pricing (merged with built-in defaults). |
+
+Timed-out Codex calls are not retried automatically because their final usage may be unknown.
 
 ### Exit Codes
 
