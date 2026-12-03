@@ -27,6 +27,26 @@ export class InvalidModelError extends Error {
   }
 }
 
+export class CodexTimeoutError extends Error {
+  constructor(public readonly timeoutMs: number) {
+    super(`Codex execution exceeded its ${timeoutMs} ms deadline`);
+    this.name = "CodexTimeoutError";
+  }
+}
+
+const DEFAULT_CODEX_TIMEOUT_MS = 15 * 60 * 1000;
+const MAX_TIMEOUT_MS = 2_147_483_647;
+
+function codexTimeoutMs(): number {
+  const configured = process.env.DISTILL_CODEX_TIMEOUT_MS;
+  if (configured === undefined) return DEFAULT_CODEX_TIMEOUT_MS;
+  const timeout = Number(configured);
+  if (!/^\d+$/.test(configured) || !Number.isSafeInteger(timeout) || timeout < 1 || timeout > MAX_TIMEOUT_MS) {
+    throw new RangeError(`DISTILL_CODEX_TIMEOUT_MS must be an integer from 1 to ${MAX_TIMEOUT_MS}`);
+  }
+  return timeout;
+}
+
 export function parseModelId(modelId: string): { provider: "codex"; modelName: string } {
   const idx = modelId.indexOf(":");
   if (idx <= 0 || idx === modelId.length - 1) {
@@ -52,6 +72,7 @@ export function validateApiKeys(modelIds: string[]): void {
 }
 
 function isRetryableError(err: unknown): boolean {
+  if (err instanceof CodexTimeoutError) return false;
   if (!(err instanceof Error)) return false;
   const msg = err.message.toLowerCase();
   return (
@@ -66,11 +87,17 @@ function isRetryableError(err: unknown): boolean {
   );
 }
 
-async function withExponentialBackoff<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
+async function withExponentialBackoff<T>(
+  fn: (deadline: number) => Promise<T>,
+  timeoutMs: number,
+  maxAttempts = 3,
+): Promise<T> {
+  const deadline = performance.now() + timeoutMs;
   let lastErr: unknown;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (performance.now() >= deadline) throw new CodexTimeoutError(timeoutMs);
     try {
-      return await fn();
+      return await fn(deadline);
     } catch (err) {
       lastErr = err;
       if (attempt === maxAttempts - 1 || !isRetryableError(err)) {
@@ -78,10 +105,28 @@ async function withExponentialBackoff<T>(fn: () => Promise<T>, maxAttempts = 3):
       }
       const baseMs = 500 * 2 ** attempt;
       const jitterMs = Math.floor(Math.random() * baseMs);
+      if (performance.now() + baseMs + jitterMs >= deadline) throw err;
       await Bun.sleep(baseMs + jitterMs);
     }
   }
   throw lastErr;
+}
+
+async function readStream(reader: {
+  read(): Promise<{ done: boolean; value?: Uint8Array | undefined }>;
+  releaseLock(): void;
+}): Promise<string> {
+  const decoder = new TextDecoder();
+  let text = "";
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) return text + decoder.decode();
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 const JsonRecordSchema = z.record(z.string(), z.unknown());
@@ -144,6 +189,8 @@ async function runCodexCli(params: {
   system?: string | undefined;
   prompt: string;
   jsonSchema?: Record<string, unknown> | undefined;
+  deadline: number;
+  timeoutMs: number;
 }): Promise<{ text: string; inputTokens: number; outputTokens: number }> {
   const dir = mkdtempSync(join(tmpdir(), "distill-anything-codex-"));
   try {
@@ -162,16 +209,39 @@ async function runCodexCli(params: {
     const codexBin = params.codexPath ?? findCodexExecutable() ?? "codex";
 
     const fullPrompt = params.system ? `${params.system}\n\n---\n\n${params.prompt}` : params.prompt;
+    if (performance.now() >= params.deadline) throw new CodexTimeoutError(params.timeoutMs);
     const proc = Bun.spawn([codexBin, ...args], {
       stdin: new Response(fullPrompt),
       stdout: "pipe",
       stderr: "pipe",
     });
-    const [stdoutText, stderrText, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ]);
+    const stdoutReader = proc.stdout.getReader();
+    const stderrReader = proc.stderr.getReader();
+    const stdout = readStream(stdoutReader);
+    const stderr = readStream(stderrReader);
+    const completion = Promise.all([stdout, stderr, proc.exited]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let stdoutText: string;
+    let stderrText: string;
+    let exitCode: number;
+    try {
+      [stdoutText, stderrText, exitCode] = await Promise.race([
+        completion,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new CodexTimeoutError(params.timeoutMs)),
+            Math.max(0, Math.ceil(params.deadline - performance.now())),
+          );
+        }),
+      ]);
+    } catch (err) {
+      if (proc.exitCode === null) proc.kill("SIGKILL");
+      await proc.exited;
+      await Promise.allSettled([stdoutReader.cancel(), stderrReader.cancel(), stdout, stderr]);
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
     if (exitCode !== 0) {
       throw new Error(`codex exec failed (exit ${exitCode}): ${stderrText.trim() || stdoutText.trim()}`);
     }
@@ -213,21 +283,23 @@ async function executeCodexCall(
   params: BaseLlmCallParams & { jsonSchema?: Record<string, unknown> },
 ): Promise<{ text: string; cost: StageCost }> {
   const combinedPrompt = `${params.system ?? ""}\n${params.prompt}`;
-  params.budget.assertWithinBudget(params.modelId, combinedPrompt, params.maxOutputTokens);
-
   const { modelName } = parseModelId(params.modelId);
   const start = Date.now();
+  const timeoutMs = codexTimeoutMs();
 
-  const res = await withExponentialBackoff(() =>
-    runCodexCli({
+  const res = await withExponentialBackoff((deadline) => {
+    params.budget.assertWithinBudget(params.modelId, combinedPrompt, params.maxOutputTokens);
+    return runCodexCli({
       modelName,
       reasoningEffort: params.reasoningEffort,
       codexPath: params.codexPath,
       system: params.system,
       prompt: params.prompt,
       jsonSchema: params.jsonSchema,
-    }),
-  );
+      deadline,
+      timeoutMs,
+    });
+  }, timeoutMs);
   const durationMs = Date.now() - start;
   const cost = params.budget.recordUsage(params.stage, params.modelId, res.inputTokens, res.outputTokens, durationMs);
   return { text: res.text, cost };
