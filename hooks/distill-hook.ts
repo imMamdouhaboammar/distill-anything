@@ -23,7 +23,7 @@ function extractTargetPath(payload: HookPayload): string {
 export function evaluateDistillHook(phase: string, payload: HookPayload): Record<string, unknown> {
   const targetPath = extractTargetPath(payload);
   const normalized = targetPath.replace(/\\/g, "/");
-  const isSkillMd = basename(normalized) === "SKILL.md" && /\/.?(?:claude|agents)\/skills\//.test(normalized);
+  const isSkillMd = basename(normalized) === "SKILL.md" && /(?:^|\/)\.?(?:claude|agents)\/skills\//.test(normalized);
   const isPatternMd = /\/references\/patterns\/[^/]+\.md$/.test(normalized);
 
   if (phase === "PreToolUse") {
