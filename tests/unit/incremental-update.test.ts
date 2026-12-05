@@ -8,6 +8,7 @@ import { countTokens } from "../../src/core/tokens";
 import {
   applyIncrementalDecisions,
   computeGitDelta,
+  isNonSourceDeltaFile,
   runIncrementalUpdate,
 } from "../../src/stages/update/incremental";
 import type { DistillReport } from "../../src/schemas/report";
@@ -308,6 +309,103 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
 
       const skillMd = readFileSync(join(outDir, "my-skill/SKILL.md"), "utf8");
       expect(countTokens(skillMd)).toBeLessThanOrEqual(1200);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("semantic config and manifests count as source changes", () => {
+  test("classifies manifests and compiler configs as source, lockfiles/docs as non-source", () => {
+    expect(isNonSourceDeltaFile("package.json")).toBe(false);
+    expect(isNonSourceDeltaFile("tsconfig.json")).toBe(false);
+    expect(isNonSourceDeltaFile("tsconfig.build.json")).toBe(false);
+    expect(isNonSourceDeltaFile("packages/app/tsconfig.json")).toBe(false);
+    expect(isNonSourceDeltaFile("package-lock.json")).toBe(true);
+    expect(isNonSourceDeltaFile("bun.lock")).toBe(true);
+    expect(isNonSourceDeltaFile("README.md")).toBe(true);
+  });
+
+  function initRepo(base: string): string {
+    const repoDir = join(base, "repo");
+    mkdirSync(join(repoDir, "src"), { recursive: true });
+    runGit(["init"], repoDir);
+    runGit(["config", "user.email", "test@example.com"], repoDir);
+    runGit(["config", "user.name", "Test"], repoDir);
+    writeFileSync(join(repoDir, "src/cache.ts"), "export const x = 1;\n");
+    writeFileSync(join(repoDir, "package.json"), JSON.stringify({ name: "fixture", version: "1.0.0" }, null, 2));
+    writeFileSync(join(repoDir, "tsconfig.json"), JSON.stringify({ compilerOptions: { strict: true } }, null, 2));
+    runGit(["add", "."], repoDir);
+    runGit(["commit", "-m", "init"], repoDir);
+    return repoDir;
+  }
+
+  function commitChange(repoDir: string, relPath: string, content: string): string {
+    writeFileSync(join(repoDir, relPath), content);
+    runGit(["add", relPath], repoDir);
+    runGit(["commit", "-m", `change ${relPath}`], repoDir);
+    return runGit(["rev-parse", "HEAD"], repoDir);
+  }
+
+  test("package.json-only change produces a source delta", () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-pkg-"));
+    try {
+      const repoDir = initRepo(base);
+      const firstSha = runGit(["rev-parse", "HEAD"], repoDir);
+      const secondSha = commitChange(
+        repoDir,
+        "package.json",
+        JSON.stringify({ name: "fixture", version: "1.0.0", dependencies: { zod: "^3.25.0" } }, null, 2),
+      );
+      const delta = computeGitDelta(repoDir, firstSha, secondSha);
+      expect(delta.changedSourceFiles).toEqual(["package.json"]);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("tsconfig.json-only change produces a source delta", () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-tsconfig-"));
+    try {
+      const repoDir = initRepo(base);
+      const firstSha = runGit(["rev-parse", "HEAD"], repoDir);
+      const secondSha = commitChange(
+        repoDir,
+        "tsconfig.json",
+        JSON.stringify({ compilerOptions: { strict: true, noUncheckedIndexedAccess: true } }, null, 2),
+      );
+      const delta = computeGitDelta(repoDir, firstSha, secondSha);
+      expect(delta.changedSourceFiles).toEqual(["tsconfig.json"]);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("lockfile-only change still takes the zero-call docs_only fast path", async () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-lock-"));
+    try {
+      const repoDir = initRepo(base);
+      const outDir = join(base, "out");
+      const firstSha = runGit(["rev-parse", "HEAD"], repoDir);
+      setupSkillOutput(outDir, "my-skill", firstSha);
+      const secondSha = commitChange(repoDir, "package-lock.json", JSON.stringify({ lockfileVersion: 3 }, null, 2));
+
+      const budget = new BudgetLedger(1.0);
+      const outcome = await runIncrementalUpdate({
+        repoRoot: repoDir,
+        analysisRoot: repoDir,
+        outDir,
+        skillSlug: "my-skill",
+        headSha: secondSha,
+        modelId: "codex:default",
+        judgeModelId: "codex:default",
+        budget,
+        minNovelty: 4,
+        skipNovelty: true,
+      });
+
+      expect(outcome.status).toBe("docs_only");
+      expect(budget.getTotalCostUsd()).toBe(0);
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
