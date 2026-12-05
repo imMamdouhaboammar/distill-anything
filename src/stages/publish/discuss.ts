@@ -250,6 +250,11 @@ function selectDiscussionCategory(
       (n) => n.name.toLowerCase() === target || n.slug.toLowerCase() === target,
     );
     if (matched) return matched;
+    // An explicit category must never silently fall back to a different one.
+    const available = nodes.map((n) => `${n.name} (${n.slug})`).join(", ");
+    throw new DiscussError(
+      `Discussion category "${preferred}" not found. Available categories: ${available}.`,
+    );
   }
   const prioritySlugs = ["show-and-tell", "general", "ideas", "announcements"];
   for (const slug of prioritySlugs) {
