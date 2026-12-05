@@ -174,6 +174,121 @@ describe("Ingest & SignalBundler", () => {
     }
   });
 
+  it("enforces --max-files across the complete signal bundle (core + tests + docs)", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "distill-maxfiles-"));
+    try {
+      mkdirSync(join(dir, "src"), { recursive: true });
+      mkdirSync(join(dir, "tests"), { recursive: true });
+      mkdirSync(join(dir, "docs/adr"), { recursive: true });
+      writeFileSync(
+        join(dir, "src/engine.ts"),
+        [
+          "export class Engine {",
+          "  private ctrl = new AbortController();",
+          "  run(): boolean { return true; }",
+          "}",
+        ].join("\n"),
+      );
+      writeFileSync(
+        join(dir, "src/queue.ts"),
+        [
+          "import { Engine } from './engine';",
+          "export class Queue {",
+          "  constructor(private engine: Engine) {}",
+          "  push(): boolean { return this.engine.run(); }",
+          "}",
+        ].join("\n"),
+      );
+      writeFileSync(
+        join(dir, "src/worker.ts"),
+        [
+          "import { Queue } from './queue';",
+          "export function work(q: Queue): boolean { return q.push(); }",
+        ].join("\n"),
+      );
+      writeFileSync(
+        join(dir, "src/store.ts"),
+        [
+          "import { Engine } from './engine';",
+          "export class Store {",
+          "  constructor(private engine: Engine) {}",
+          "  save(): boolean { return this.engine.run(); }",
+          "}",
+        ].join("\n"),
+      );
+      writeFileSync(join(dir, "src/util.ts"), "export const util = (): number => 42;\n");
+      writeFileSync(
+        join(dir, "tests/engine.test.ts"),
+        [
+          "import { Engine } from '../src/engine';",
+          "test('overflow and boundary race', () => { expect(new Engine().run()).toBe(true); });",
+        ].join("\n"),
+      );
+      writeFileSync(
+        join(dir, "tests/queue.test.ts"),
+        [
+          "import { Queue } from '../src/queue';",
+          "test('timeout and retry recovery', () => { expect(Queue).toBeDefined(); });",
+        ].join("\n"),
+      );
+      writeFileSync(
+        join(dir, "tests/store.test.ts"),
+        [
+          "import { Store } from '../src/store';",
+          "test('empty and corrupt input', () => { expect(Store).toBeDefined(); });",
+        ].join("\n"),
+      );
+      writeFileSync(join(dir, "README.md"), "# MaxFiles Fixture\n\n## Architecture\nEngine based.\n");
+      writeFileSync(join(dir, "docs/architecture.md"), "# Architecture\n\nEngine, Queue, Store.\n");
+      writeFileSync(join(dir, "docs/adr/001.md"), "# ADR 001\n\nUse an Engine.\n");
+
+      const ingest = await ingestRepository({
+        source: dir,
+        subpath: ".",
+        gitDepth: 50,
+        noGit: true,
+      });
+      try {
+        // Fixture offers 5 core + 3 tests + 3 docs = 11 candidate files.
+        for (const limit of [1, 2, 3]) {
+          const bundle = await buildSignalBundle({
+            ingest,
+            maxFiles: limit,
+            maxCommits: 0,
+            gitDepth: 50,
+          });
+          expect(bundle.files.length).toBeLessThanOrEqual(limit);
+          expect(bundle.files.length).toBeGreaterThanOrEqual(1);
+          // A source slot is available, so core files must never be lost entirely.
+          expect(bundle.files.some((f) => f.bucket === "core_architecture")).toBe(true);
+        }
+
+        const single = await buildSignalBundle({
+          ingest,
+          maxFiles: 1,
+          maxCommits: 0,
+          gitDepth: 50,
+        });
+        expect(single.files).toHaveLength(1);
+        expect(single.files[0]?.bucket).toBe("core_architecture");
+
+        // At the default-scale limit every candidate still fits.
+        const full = await buildSignalBundle({
+          ingest,
+          maxFiles: 40,
+          maxCommits: 0,
+          gitDepth: 50,
+        });
+        expect(full.files.length).toBeLessThanOrEqual(40);
+        expect(full.files).toHaveLength(11);
+      } finally {
+        ingest.cleanup();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("mines high-signal perf commits and excludes release bumps", () => {
     const commits = mineHighSignalCommits({
       repoRoot: repoDir,

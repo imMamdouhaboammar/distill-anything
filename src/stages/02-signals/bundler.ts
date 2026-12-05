@@ -10,9 +10,13 @@ const BUCKET_B_BUDGET = 15_000;
 const BUCKET_C_BUDGET = 10_000;
 const BUCKET_D_BUDGET = 5_000;
 
-function extractArchitectureDocs(files: DiscoveredFile[], tokenBudget: number): SignalFile[] {
+function extractArchitectureDocs(
+  files: DiscoveredFile[],
+  tokenBudget: number,
+  maxFiles: number,
+): SignalFile[] {
   const docFiles = files.filter((f) => f.language === "markdown");
-  if (docFiles.length === 0 || tokenBudget <= 0) return [];
+  if (docFiles.length === 0 || tokenBudget <= 0 || maxFiles <= 0) return [];
 
   const prioritized = docFiles
     .map((f) => {
@@ -32,6 +36,7 @@ function extractArchitectureDocs(files: DiscoveredFile[], tokenBudget: number): 
   let usedTokens = 0;
 
   for (const { file, priority } of prioritized) {
+    if (selected.length >= maxFiles) break;
     const remaining = tokenBudget - usedTokens;
     if (remaining < 200) break;
     const numbered = formatNumberedLines(file.content);
@@ -64,11 +69,15 @@ export async function buildSignalBundle(params: {
 }): Promise<SignalBundle> {
   const { ingest, maxFiles, maxCommits, gitDepth } = params;
 
-  const docs = extractArchitectureDocs(ingest.files, BUCKET_D_BUDGET);
-  const docsTokens = docs.reduce((sum, d) => sum + d.tokenCount, 0);
-
-  const maxTestFiles = Math.max(1, Math.floor(maxFiles * 0.25));
+  // All bucket quotas derive from the single --max-files budget so their sum
+  // never exceeds it: core keeps its majority share, tests their quarter,
+  // and docs take the remainder instead of an unbounded count.
   const maxCoreFiles = Math.max(1, Math.ceil(maxFiles * 0.65));
+  const maxTestFiles = Math.floor(maxFiles * 0.25);
+  const maxDocFiles = Math.max(0, maxFiles - maxCoreFiles - maxTestFiles);
+
+  const docs = extractArchitectureDocs(ingest.files, BUCKET_D_BUDGET, maxDocFiles);
+  const docsTokens = docs.reduce((sum, d) => sum + d.tokenCount, 0);
 
   // Preliminary core selection to inform test-hunter and git-miner
   const prelimCoreBudget = TOTAL_SIGNAL_BUDGET - BUCKET_B_BUDGET - BUCKET_C_BUDGET - docsTokens;
