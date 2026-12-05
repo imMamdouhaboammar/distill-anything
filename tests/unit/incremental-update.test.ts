@@ -12,6 +12,24 @@ import {
 } from "../../src/stages/update/incremental";
 import type { DistillReport } from "../../src/schemas/report";
 
+// The CLI resolves its execution config (including Codex discovery) before it
+// reaches the incremental update, and exits 2 when no codex binary exists.
+// Give spawned CLIs a fake codex plus a guaranteed-absent saved config so the
+// tests are hermetic on machines without a real Codex install (e.g. CI).
+function cliTestEnv(base: string): Record<string, string | undefined> {
+  const fakeCodex = join(base, "fake-codex");
+  writeFileSync(
+    fakeCodex,
+    "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo \"codex-cli 0.166.0\"; exit 0; fi\nexit 1\n",
+    { mode: 0o755 },
+  );
+  return {
+    ...process.env,
+    DISTILL_CODEX_PATH: fakeCodex,
+    DISTILL_CONFIG_PATH: join(base, "no-saved-config.json"),
+  };
+}
+
 function runGit(args: string[], cwd: string): string {
   const proc = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
   if (proc.exitCode !== 0) {
@@ -312,4 +330,67 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       rmSync(base, { recursive: true, force: true });
     }
   });
+
+  test("CLI --update --json emits one JSON object for an up-to-date skill", () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-json-cli-"));
+    try {
+      const repoDir = join(base, "repo");
+      const outDir = join(base, "out");
+      mkdirSync(join(repoDir, "src"), { recursive: true });
+      runGit(["init"], repoDir);
+      runGit(["config", "user.email", "test@example.com"], repoDir);
+      runGit(["config", "user.name", "Test"], repoDir);
+      writeFileSync(join(repoDir, "src/cache.ts"), "export const x = 1;\n");
+      runGit(["add", "."], repoDir);
+      runGit(["commit", "-m", "init"], repoDir);
+      const headSha = runGit(["rev-parse", "HEAD"], repoDir);
+
+      setupSkillOutput(outDir, "my-skill", headSha);
+
+      const proc = Bun.spawnSync(
+        ["bun", "run", "bin/distill-anything.ts", repoDir, "--update", "--json", "--out", outDir, "--name", "my-skill"],
+        { cwd: process.cwd(), stdout: "pipe", stderr: "pipe", env: cliTestEnv(base) },
+      );
+      expect(proc.exitCode).toBe(0);
+      const stdout = new TextDecoder().decode(proc.stdout).trim();
+      expect(stdout.length).toBeGreaterThan(0);
+      const parsed: unknown = JSON.parse(stdout);
+      if (typeof parsed !== "object" || parsed === null) {
+        throw new Error(`Expected a JSON object on stdout, got: ${stdout}`);
+      }
+      const result = parsed as { status?: string; headSha?: string };
+      expect(result.status).toBe("up_to_date");
+      expect(result.headSha).toBe(headSha);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("CLI --update in human mode still prints the up-to-date message", () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-human-cli-"));
+    try {
+      const repoDir = join(base, "repo");
+      const outDir = join(base, "out");
+      mkdirSync(join(repoDir, "src"), { recursive: true });
+      runGit(["init"], repoDir);
+      runGit(["config", "user.email", "test@example.com"], repoDir);
+      runGit(["config", "user.name", "Test"], repoDir);
+      writeFileSync(join(repoDir, "src/cache.ts"), "export const x = 1;\n");
+      runGit(["add", "."], repoDir);
+      runGit(["commit", "-m", "init"], repoDir);
+      const headSha = runGit(["rev-parse", "HEAD"], repoDir);
+
+      setupSkillOutput(outDir, "my-skill", headSha);
+
+      const proc = Bun.spawnSync(
+        ["bun", "run", "bin/distill-anything.ts", repoDir, "--update", "--out", outDir, "--name", "my-skill"],
+        { cwd: process.cwd(), stdout: "pipe", stderr: "pipe", env: cliTestEnv(base) },
+      );
+      expect(proc.exitCode).toBe(0);
+      const stdout = new TextDecoder().decode(proc.stdout);
+      expect(stdout).toContain(`No new commits since ${headSha.slice(0, 8)}.`);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
