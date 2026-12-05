@@ -171,7 +171,49 @@ export interface ExistingPatternRecord {
   verifiedPattern: VerifiedPattern;
 }
 
-function loadExistingPatterns(patternsDir: string): ExistingPatternRecord[] {
+export interface PriorSkillMetadata {
+  operatingConstraints: string[];
+  transferableRuleByTitle: Map<string, string>;
+}
+
+/**
+ * Recovers the verified operating constraints and transferable rules from the
+ * previously rendered SKILL.md, so an incremental rebuild can reuse them
+ * verbatim instead of reconstructing or replacing them. Update provenance is
+ * kept separately in the report's updateHistory.
+ */
+export function loadPriorSkillMetadata(outSkillDir: string): PriorSkillMetadata {
+  const empty: PriorSkillMetadata = { operatingConstraints: [], transferableRuleByTitle: new Map() };
+  const skillPath = join(outSkillDir, "SKILL.md");
+  if (!existsSync(skillPath)) return empty;
+
+  const skillMd = readFileSync(skillPath, "utf8");
+  const contextRaw = skillMd.match(/^- \*\*Operating Context\*\*:\s*(.+)$/m)?.[1]?.trim();
+  const operatingConstraints = contextRaw
+    ? contextRaw.split("; ").map((c) => c.trim()).filter(Boolean)
+    : [];
+
+  const transferableRuleByTitle = new Map<string, string>();
+  let rulesSection = "";
+  const rulesHeader = "## Quick Transferable Rules";
+  const rulesStart = skillMd.indexOf(rulesHeader);
+  if (rulesStart >= 0) {
+    const rest = skillMd.slice(rulesStart + rulesHeader.length);
+    const nextSection = rest.indexOf("\n## ");
+    rulesSection = nextSection >= 0 ? rest.slice(0, nextSection) : rest;
+  }
+  for (const line of rulesSection.split("\n")) {
+    const m = line.match(/^- \*\*(.+)\*\*:\s+(.+)$/);
+    if (m?.[1] && m[2]) transferableRuleByTitle.set(m[1].trim(), m[2].trim());
+  }
+
+  return { operatingConstraints, transferableRuleByTitle };
+}
+
+function loadExistingPatterns(
+  patternsDir: string,
+  transferableRuleByTitle?: Map<string, string>,
+): ExistingPatternRecord[] {
   if (!existsSync(patternsDir)) return [];
   const files = readdirSync(patternsDir).filter((f) => f.endsWith(".md")).sort();
   const records: ExistingPatternRecord[] = [];
@@ -226,7 +268,8 @@ function loadExistingPatterns(patternsDir: string): ExistingPatternRecord[] {
         problemStatement: section("Problem") || title,
         naiveApproach: section("Default Approach (And Why It Breaks)") || "Standard approach.",
         repoApproach,
-        transferableRule: repoApproach.split(/(?<=[.!?])\s+/)[0] || title,
+        transferableRule:
+          transferableRuleByTitle?.get(title) ?? (repoApproach.split(/(?<=[.!?])\s+/)[0] || title),
         tradeOffs: bullets(section("Trade-Offs")).length > 0 ? bullets(section("Trade-Offs")) : ["Trade-off noted."],
         whenToApply: bullets(section("When to Apply")).length > 0 ? bullets(section("When to Apply")) : ["When applicable."],
         antiTriggers: bullets(section("Anti-Triggers (Do NOT Apply When)")).length > 0 ? bullets(section("Anti-Triggers (Do NOT Apply When)")) : ["Trivial scripts."],
@@ -283,7 +326,8 @@ export async function applyIncrementalDecisions(params: {
   const patternsDir = join(params.outSkillDir, "references", "patterns");
   mkdirSync(patternsDir, { recursive: true });
 
-  const existing = loadExistingPatterns(patternsDir);
+  const prior = loadPriorSkillMetadata(params.outSkillDir);
+  const existing = loadExistingPatterns(patternsDir, prior.transferableRuleByTitle);
   const promoMap = new Map(params.decisions.promotions.map((p) => [p.patternId, p]));
   const depMap = new Map(params.decisions.deprecations.map((d) => [d.patternId, d]));
 
@@ -385,7 +429,10 @@ export async function applyIncrementalDecisions(params: {
 
   const { markdown: skillMd, tokenCount: skillIndexTokens } = renderSkillIndex({
     profile: updatedProfile,
-    operatingConstraints: [`Incremental update ${params.fromSha.slice(0, 8)}..${params.toSha.slice(0, 8)}`],
+    operatingConstraints:
+      prior.operatingConstraints.length > 0
+        ? prior.operatingConstraints
+        : [`Incremental update ${params.fromSha.slice(0, 8)}..${params.toSha.slice(0, 8)}`],
     patterns: finalPatterns.map((f) => f.vp),
     unverified: params.skipNovelty,
     groundingMode: params.report.groundingMode ?? "verified_disk",
