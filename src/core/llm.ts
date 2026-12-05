@@ -18,6 +18,19 @@ export class MissingApiKeyError extends Error {
   }
 }
 
+export class OutputTokenLimitExceededError extends Error {
+  constructor(
+    public readonly modelId: string,
+    public readonly maxOutputTokens: number,
+    public readonly actualOutputTokens: number,
+  ) {
+    super(
+      `Codex call for "${modelId}" produced ${actualOutputTokens} output tokens, exceeding the ${maxOutputTokens}-token bound used for budget admission. The Codex CLI exposes no supported output-token limit, so the bound is enforced after execution from reported usage; the actual usage has been recorded in the budget ledger.`,
+    );
+    this.name = "OutputTokenLimitExceededError";
+  }
+}
+
 export class InvalidModelError extends Error {
   constructor(modelId: string) {
     super(
@@ -205,6 +218,12 @@ interface BaseLlmCallParams {
   codexPath?: string | undefined;
   system?: string;
   prompt: string;
+  /**
+   * Admission bound for budget estimation only: the Codex CLI exposes no
+   * supported output-token limit flag, so this cannot cap generation itself.
+   * executeCodexCall enforces it after execution by comparing the reported
+   * usage and throwing OutputTokenLimitExceededError on overshoot.
+   */
   maxOutputTokens: number;
   budget: BudgetLedger;
 }
@@ -229,7 +248,12 @@ async function executeCodexCall(
     }),
   );
   const durationMs = Date.now() - start;
+  // Record actual usage first so cost accounting stays truthful even when
+  // the call overshoots its admission bound; then surface the overshoot.
   const cost = params.budget.recordUsage(params.stage, params.modelId, res.inputTokens, res.outputTokens, durationMs);
+  if (res.outputTokens > params.maxOutputTokens) {
+    throw new OutputTokenLimitExceededError(params.modelId, params.maxOutputTokens, res.outputTokens);
+  }
   return { text: res.text, cost };
 }
 
