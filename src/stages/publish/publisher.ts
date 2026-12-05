@@ -1,9 +1,11 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { spawnSync } from "node:child_process";
 import { DistillReportSchema, type DistillReport } from "../../schemas/report";
 import type { DistillConfig } from "../../core/config";
+import { countTokens } from "../../core/tokens";
+import { PATTERN_FILE_MAX_TOKENS, SKILL_INDEX_MAX_TOKENS } from "../../mcp/verify";
 
 export const DEFAULT_AWESOME_REPO = "imMamdouhaboammar/awesome-distilled-skills";
 
@@ -144,7 +146,53 @@ export function validateSkillDirForPublish(skillDir: string): {
     throw new PublishError(`Skill "${report.profile.skillSlug}" has 0 kept patterns; refusing to publish.`);
   }
 
+  validateArtifactIntegrity(absDir, report);
+
   return { absDir, report };
+}
+
+/** Preflight: the artifact on disk must satisfy the compiler's invariants (index/pattern token caps, every linked pattern present, counts coherent with the report) before anything is cloned or replaced. */
+function validateArtifactIntegrity(absDir: string, report: DistillReport): void {
+  const skillMd = readFileSync(join(absDir, "SKILL.md"), "utf8");
+  const indexTokens = countTokens(skillMd);
+  if (indexTokens > SKILL_INDEX_MAX_TOKENS) {
+    throw new PublishError(
+      `SKILL.md in ${absDir} exceeds the ${SKILL_INDEX_MAX_TOKENS} token cap (${indexTokens} tokens); refusing to publish.`,
+    );
+  }
+
+  const patternsDir = join(absDir, "references", "patterns");
+  const patternFiles = existsSync(patternsDir)
+    ? readdirSync(patternsDir).filter((f) => f.endsWith(".md")).sort()
+    : [];
+
+  const linkedPatterns = new Set<string>();
+  for (const match of skillMd.matchAll(/\]\((references\/patterns\/[^)\s]+)\)/g)) {
+    if (match[1]) linkedPatterns.add(match[1]);
+  }
+  for (const target of linkedPatterns) {
+    const resolvedTarget = resolve(absDir, target);
+    if (!resolvedTarget.startsWith(`${absDir}${sep}`) || !existsSync(resolvedTarget)) {
+      throw new PublishError(
+        `SKILL.md in ${absDir} links to missing pattern file "${target}"; refusing to publish.`,
+      );
+    }
+  }
+
+  for (const entry of patternFiles) {
+    const tokens = countTokens(readFileSync(join(patternsDir, entry), "utf8"));
+    if (tokens > PATTERN_FILE_MAX_TOKENS) {
+      throw new PublishError(
+        `references/patterns/${entry} in ${absDir} exceeds the ${PATTERN_FILE_MAX_TOKENS} token cap (${tokens} tokens); refusing to publish.`,
+      );
+    }
+  }
+
+  if (patternFiles.length !== report.patternsKept || linkedPatterns.size !== report.patternsKept) {
+    throw new PublishError(
+      `Skill "${report.profile.skillSlug}" is incoherent: report patternsKept=${report.patternsKept} but found ${patternFiles.length} pattern file(s) on disk and ${linkedPatterns.size} linked from SKILL.md; refusing to publish.`,
+    );
+  }
 }
 
 export function publishSkillToAwesomeRepo(params: {
