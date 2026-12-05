@@ -47,6 +47,8 @@ export async function extractPatternsFromFindings(params: FromFindingsParams): P
   let feedback: string | undefined;
   let lastDropped: DroppedPatternLog[] = [];
   let totalExtracted = 0;
+  let totalGroundingFailures = 0;
+  const allDropped: DroppedPatternLog[] = [];
 
   const maxAttempts = shouldGround ? 2 : 1;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -86,6 +88,8 @@ export async function extractPatternsFromFindings(params: FromFindingsParams): P
       requireSourceCitation: false,
     });
     lastDropped = grounded.dropped;
+    totalGroundingFailures += grounded.groundingFailures;
+    allDropped.push(...grounded.dropped);
 
     if (grounded.failureRate <= 0.5 && grounded.groundedPatterns.length > 0) {
       return {
@@ -93,8 +97,8 @@ export async function extractPatternsFromFindings(params: FromFindingsParams): P
         operatingConstraints: object.operatingConstraints,
         groundedPatterns: grounded.groundedPatterns,
         totalCandidatesExtracted: totalExtracted,
-        groundingFailures: grounded.groundingFailures,
-        droppedByGrounder: grounded.dropped,
+        groundingFailures: totalGroundingFailures,
+        droppedByGrounder: allDropped,
       };
     }
 

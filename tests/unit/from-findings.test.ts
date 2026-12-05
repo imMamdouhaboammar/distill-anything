@@ -235,6 +235,60 @@ describe("distill from-findings", () => {
     expect(res.groundedPatterns[0]?.citations[0]?.endLine).toBe(10);
   });
 
+  it("accumulates failed-attempt grounding evidence after a retry in grounded mode", async () => {
+    let calls = 0;
+    const badCitation = {
+      filePath: "missing.ts",
+      startLine: 1,
+      endLine: 3,
+      verbatimSnippet: "export function ghost() { return 0; }",
+    };
+
+    const mined = await extractPatternsFromFindings({
+      findingsFile: findingsPath,
+      repoName: "queue-repo",
+      primaryLanguage: "typescript",
+      analysisRoot: fixtureDir,
+      allowUngrounded: false,
+      modelId: "anthropic:claude-sonnet-4-5",
+      budget: new BudgetLedger(2.0),
+      llmCall: (async () => {
+        calls += 1;
+        const patterns =
+          calls === 1
+            ? [
+                makePattern({ id: "bad-cite-one", citations: [badCitation] }),
+                makePattern({ id: "bad-cite-two", citations: [badCitation] }),
+              ]
+            : [makePattern({})];
+        return {
+          object: {
+            repoDomainSummary: "Bounded queue architecture from session notes.",
+            operatingConstraints: ["Strict memory cap"],
+            patterns,
+          },
+          cost: {
+            stage: "miner",
+            model: "anthropic:claude-sonnet-4-5",
+            inputTokens: 100,
+            outputTokens: 100,
+            costUsd: 0.001,
+            durationMs: 10,
+          },
+        };
+      }) as typeof import("../../src/core/llm").callStructuredLlm,
+    });
+
+    expect(calls).toBe(2);
+    expect(mined.groundedPatterns).toHaveLength(1);
+    expect(mined.totalCandidatesExtracted).toBe(3);
+    expect(mined.groundingFailures).toBe(2);
+    expect(mined.droppedByGrounder.map((d) => d.patternId)).toEqual([
+      "bad-cite-one",
+      "bad-cite-two",
+    ]);
+  });
+
   it("keeps skills/distill-anything/SKILL.md concise (<= 600 tokens)", () => {
     const skillContent = readFileSync(resolve("skills/distill-anything/SKILL.md"), "utf8");
     expect(countTokens(skillContent)).toBeLessThanOrEqual(600);

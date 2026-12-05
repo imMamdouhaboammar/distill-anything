@@ -204,6 +204,71 @@ describe("minePatterns retry & GroundingFailureError", () => {
     expect(result.groundedPatterns).toHaveLength(1);
   });
 
+  it("accumulates failed-attempt grounding evidence in the result after a retry", async () => {
+    let calls = 0;
+
+    const result = await minePatterns({
+      bundle: makeMockBundle(),
+      analysisRoot: fixtureDir,
+      modelId: "anthropic:claude-sonnet-4-5",
+      budget: new BudgetLedger(2.0),
+      llmCall: (async () => {
+        calls += 1;
+        const patterns =
+          calls === 1
+            ? [
+                makePattern({
+                  id: "bad-cite-one",
+                  citations: [
+                    {
+                      filePath: "missing-one.ts",
+                      startLine: 1,
+                      endLine: 5,
+                      verbatimSnippet: "nonexistent code snippet in missing file one",
+                    },
+                  ],
+                }),
+                makePattern({
+                  id: "bad-cite-two",
+                  citations: [
+                    {
+                      filePath: "missing-two.ts",
+                      startLine: 1,
+                      endLine: 5,
+                      verbatimSnippet: "nonexistent code snippet in missing file two",
+                    },
+                  ],
+                }),
+              ]
+            : [makePattern({})];
+        return {
+          object: {
+            repoDomainSummary: "Fixed-capacity ring buffer queue implementation.",
+            operatingConstraints: ["Bounded heap allocation"],
+            patterns,
+          },
+          cost: {
+            stage: "miner",
+            model: "anthropic:claude-sonnet-4-5",
+            inputTokens: 100,
+            outputTokens: 100,
+            costUsd: 0.001,
+            durationMs: 10,
+          },
+        };
+      }) as typeof import("../../src/core/llm").callStructuredLlm,
+    });
+
+    expect(calls).toBe(2);
+    expect(result.groundedPatterns).toHaveLength(1);
+    expect(result.totalCandidatesExtracted).toBe(3);
+    expect(result.groundingFailures).toBe(2);
+    expect(result.droppedByGrounder.map((d) => d.patternId)).toEqual([
+      "bad-cite-one",
+      "bad-cite-two",
+    ]);
+  });
+
   it("throws GroundingFailureError when retry also fails >50%", async () => {
     await expect(
       minePatterns({
