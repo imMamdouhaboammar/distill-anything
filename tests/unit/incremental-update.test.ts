@@ -312,4 +312,125 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       rmSync(base, { recursive: true, force: true });
     }
   });
+
+  test("rejects a promotion whose updated citation points to a missing file and keeps the prior pattern", async () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-promo-missing-"));
+    try {
+      const repoDir = join(base, "repo");
+      const outDir = join(base, "out");
+      mkdirSync(join(repoDir, "src"), { recursive: true });
+      writeFileSync(
+        join(repoDir, "src/cache.ts"),
+        `export function getCachedWithGuard(k: string): string | undefined {
+  if (!k) throw new Error("empty key");
+  return undefined;
+}
+`,
+      );
+
+      const report = setupSkillOutput(outDir, "my-skill", "aaaa1111");
+      const budget = new BudgetLedger(1.0);
+
+      const applied = await applyIncrementalDecisions({
+        outSkillDir: join(outDir, "my-skill"),
+        report,
+        fromSha: "aaaa1111",
+        toSha: "bbbb2222",
+        analysisRoot: repoDir,
+        decisions: {
+          promotions: [
+            {
+              patternId: "experimental-cache",
+              reason: "Claims new guarded implementation.",
+              updatedCitation: {
+                filePath: "src/nonexistent-cache.ts",
+                startLine: 1,
+                endLine: 4,
+                verbatimSnippet: `export function fabricatedCache(k: string): string {\n  return "invented evidence that is not on disk";\n}`,
+              },
+            },
+          ],
+          deprecations: [],
+          additions: [],
+        },
+        judgeModelId: "codex:default",
+        budget,
+        minNovelty: 4,
+        skipNovelty: true,
+      });
+
+      expect(applied.promoted).toBe(0);
+      expect(applied.report.patternsKept).toBe(2);
+
+      const keptMd = readFileSync(join(outDir, "my-skill/references/patterns/01-experimental-cache.md"), "utf8");
+      expect(keptMd).toContain("`experimental_technique`");
+      expect(keptMd).toContain("export function getCached(k: string)");
+      expect(keptMd).not.toContain("nonexistent-cache");
+      expect(keptMd).not.toContain("fabricatedCache");
+
+      const dropped = applied.report.patternsDropped.filter((d) => d.patternId === "experimental-cache");
+      expect(dropped.length).toBe(1);
+      expect(dropped[0]?.stage).toBe("grounder");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects a promotion whose updated citation snippet does not match disk content", async () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-promo-mismatch-"));
+    try {
+      const repoDir = join(base, "repo");
+      const outDir = join(base, "out");
+      mkdirSync(join(repoDir, "src"), { recursive: true });
+      writeFileSync(
+        join(repoDir, "src/cache.ts"),
+        `export function getCachedWithGuard(k: string): string | undefined {
+  if (!k) throw new Error("empty key");
+  return undefined;
+}
+`,
+      );
+
+      const report = setupSkillOutput(outDir, "my-skill", "aaaa1111");
+      const budget = new BudgetLedger(1.0);
+
+      const applied = await applyIncrementalDecisions({
+        outSkillDir: join(outDir, "my-skill"),
+        report,
+        fromSha: "aaaa1111",
+        toSha: "bbbb2222",
+        analysisRoot: repoDir,
+        decisions: {
+          promotions: [
+            {
+              patternId: "experimental-cache",
+              reason: "Claims new guarded implementation.",
+              updatedCitation: {
+                filePath: "src/cache.ts",
+                startLine: 1,
+                endLine: 4,
+                verbatimSnippet: `export function totallyDifferent(k: string): string {\n  const value = computeSomethingUnrelated(k);\n  return value.toUpperCase();\n}`,
+              },
+            },
+          ],
+          deprecations: [],
+          additions: [],
+        },
+        judgeModelId: "codex:default",
+        budget,
+        minNovelty: 4,
+        skipNovelty: true,
+      });
+
+      expect(applied.promoted).toBe(0);
+      const keptMd = readFileSync(join(outDir, "my-skill/references/patterns/01-experimental-cache.md"), "utf8");
+      expect(keptMd).toContain("`experimental_technique`");
+      expect(keptMd).not.toContain("totallyDifferent");
+      expect(
+        applied.report.patternsDropped.some((d) => d.patternId === "experimental-cache" && d.stage === "grounder"),
+      ).toBe(true);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
 });

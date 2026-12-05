@@ -9,7 +9,12 @@ import { countTokens, formatNumberedLines, truncateToTokens } from "../../core/t
 import { CandidatePatternSchema, type CandidatePattern } from "../../schemas/pattern";
 import type { VerifiedPattern } from "../../schemas/novelty";
 import type { RepoProfile } from "../../schemas/repo-profile";
-import { DistillReportSchema, type DistillReport, type UpdateHistoryEntry } from "../../schemas/report";
+import {
+  DistillReportSchema,
+  type DistillReport,
+  type DroppedPatternLog,
+  type UpdateHistoryEntry,
+} from "../../schemas/report";
 import { groundCandidatePatterns } from "../03-miner/grounder";
 import { runNoveltyGate } from "../04-novelty/judge";
 import { renderPatternFile } from "../05-compiler/render-pattern";
@@ -293,6 +298,7 @@ export async function applyIncrementalDecisions(params: {
 
   const finalPatterns: Array<{ vp: VerifiedPattern; preservedMarkdown?: string }> = [];
   const replacementCandidates: CandidatePattern[] = [];
+  const rejectedPromotions: DroppedPatternLog[] = [];
 
   for (const rec of existing) {
     const dep = depMap.get(rec.patternId);
@@ -308,13 +314,32 @@ export async function applyIncrementalDecisions(params: {
 
     const promo = promoMap.get(rec.patternId);
     if (promo) {
+      let firstCitation = promo.updatedCitation;
+      if (promo.updatedCitation) {
+        // A model-supplied citation must pass the same disk grounding as a new
+        // candidate before the promotion may inherit the verified status.
+        const probe: CandidatePattern = { ...rec.verifiedPattern.pattern, citations: [promo.updatedCitation] };
+        const grounded = groundCandidatePatterns([probe], params.analysisRoot);
+        const groundedCitation = grounded.groundedPatterns[0]?.citations[0];
+        if (!groundedCitation) {
+          rejectedPromotions.push({
+            patternId: rec.patternId,
+            title: rec.title,
+            stage: "grounder",
+            reason: `Promotion rejected: updated citation failed grounding (${grounded.dropped[0]?.reason ?? "no valid citations"})`,
+          });
+          finalPatterns.push({ vp: rec.verifiedPattern, preservedMarkdown: rec.rawMarkdown });
+          continue;
+        }
+        firstCitation = groundedCitation;
+      }
       const updatedVp: VerifiedPattern = {
         ...rec.verifiedPattern,
         pattern: {
           ...rec.verifiedPattern.pattern,
           maturityTag: "production_proven",
-          citations: promo.updatedCitation
-            ? [promo.updatedCitation, ...rec.verifiedPattern.pattern.citations.slice(1)]
+          citations: firstCitation
+            ? [firstCitation, ...rec.verifiedPattern.pattern.citations.slice(1)]
             : rec.verifiedPattern.pattern.citations,
         },
       };
@@ -406,6 +431,7 @@ export async function applyIncrementalDecisions(params: {
     ...params.report,
     profile: updatedProfile,
     patternsKept: finalPatterns.length,
+    patternsDropped: [...params.report.patternsDropped, ...rejectedPromotions],
     costs: [...params.report.costs, ...params.budget.getEntries()],
     totalCostUsd: Number((params.report.totalCostUsd + params.budget.getTotalCostUsd()).toFixed(6)),
     skillIndexTokens,
