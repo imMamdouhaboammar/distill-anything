@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
-import type { BudgetLedger } from "./budget";
+import { BudgetExceededError, type BudgetLedger } from "./budget";
+import { countTokens } from "./tokens";
 import { findCodexExecutable } from "./codex-discovery";
 import type { ReasoningEffort } from "./config";
 import type { StageCost } from "../schemas/report";
@@ -51,7 +52,19 @@ export function validateApiKeys(modelIds: string[]): void {
   }
 }
 
+/** A failed Codex subprocess attempt; carries any usage observed in its stdout before the failure. */
+export class CodexCallError extends Error {
+  constructor(
+    message: string,
+    public readonly usage: { inputTokens: number; outputTokens: number } | null,
+  ) {
+    super(message);
+    this.name = "CodexCallError";
+  }
+}
+
 function isRetryableError(err: unknown): boolean {
+  if (err instanceof BudgetExceededError) return false;
   if (!(err instanceof Error)) return false;
   const msg = err.message.toLowerCase();
   return (
@@ -172,27 +185,33 @@ async function runCodexCli(params: {
       new Response(proc.stderr).text(),
       proc.exited,
     ]);
-    if (exitCode !== 0) {
-      throw new Error(`codex exec failed (exit ${exitCode}): ${stderrText.trim() || stdoutText.trim()}`);
-    }
 
-    let inputTokens = 0;
-    let outputTokens = 0;
+    // Parse usage before the exit-code check: a failed attempt may already have consumed tokens.
+    let usage: { inputTokens: number; outputTokens: number } | null = null;
     for (const line of stdoutText.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed.startsWith("{")) continue;
       try {
         const evt = JSON.parse(trimmed) as { type?: string; usage?: { input_tokens?: number; output_tokens?: number } };
         if (evt.type === "turn.completed" && evt.usage) {
-          inputTokens = evt.usage.input_tokens ?? 0;
-          outputTokens = evt.usage.output_tokens ?? 0;
+          usage = {
+            inputTokens: evt.usage.input_tokens ?? 0,
+            outputTokens: evt.usage.output_tokens ?? 0,
+          };
         }
       } catch {
         // Ignore non-JSONL lines
       }
     }
+    if (exitCode !== 0) {
+      throw new CodexCallError(
+        `codex exec failed (exit ${exitCode}): ${stderrText.trim() || stdoutText.trim()}`,
+        usage,
+      );
+    }
+
     const text = readFileSync(outPath, "utf8").trim();
-    return { text, inputTokens, outputTokens };
+    return { text, inputTokens: usage?.inputTokens ?? 0, outputTokens: usage?.outputTokens ?? 0 };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -213,21 +232,47 @@ async function executeCodexCall(
   params: BaseLlmCallParams & { jsonSchema?: Record<string, unknown> },
 ): Promise<{ text: string; cost: StageCost }> {
   const combinedPrompt = `${params.system ?? ""}\n${params.prompt}`;
-  params.budget.assertWithinBudget(params.modelId, combinedPrompt, params.maxOutputTokens);
-
   const { modelName } = parseModelId(params.modelId);
   const start = Date.now();
 
-  const res = await withExponentialBackoff(() =>
-    runCodexCli({
-      modelName,
-      reasoningEffort: params.reasoningEffort,
-      codexPath: params.codexPath,
-      system: params.system,
-      prompt: params.prompt,
-      jsonSchema: params.jsonSchema,
-    }),
-  );
+  const res = await withExponentialBackoff(async () => {
+    // Re-check before every attempt: a prior failed attempt may already have consumed budget.
+    params.budget.assertWithinBudget(params.modelId, combinedPrompt, params.maxOutputTokens);
+    const attemptStart = Date.now();
+    try {
+      return await runCodexCli({
+        modelName,
+        reasoningEffort: params.reasoningEffort,
+        codexPath: params.codexPath,
+        system: params.system,
+        prompt: params.prompt,
+        jsonSchema: params.jsonSchema,
+      });
+    } catch (err) {
+      // Account for the failed attempt before any retry: observed usage when the
+      // subprocess reported it, otherwise the conservative pre-call estimate.
+      if (err instanceof CodexCallError) {
+        if (err.usage) {
+          params.budget.recordUsage(
+            params.stage,
+            params.modelId,
+            err.usage.inputTokens,
+            err.usage.outputTokens,
+            Date.now() - attemptStart,
+          );
+        } else {
+          params.budget.recordUsage(
+            params.stage,
+            params.modelId,
+            countTokens(combinedPrompt),
+            params.maxOutputTokens,
+            Date.now() - attemptStart,
+          );
+        }
+      }
+      throw err;
+    }
+  });
   const durationMs = Date.now() - start;
   const cost = params.budget.recordUsage(params.stage, params.modelId, res.inputTokens, res.outputTokens, durationMs);
   return { text: res.text, cost };
