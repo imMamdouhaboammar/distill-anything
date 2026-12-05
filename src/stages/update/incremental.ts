@@ -365,9 +365,11 @@ export async function applyIncrementalDecisions(params: {
   }
 
   // Write updated pattern files (preserving unchanged files verbatim)
+  const writtenFilenames = new Set<string>();
   finalPatterns.forEach((item, idx) => {
     const num = String(idx + 1).padStart(2, "0");
     const filename = `${num}-${item.vp.pattern.id}.md`;
+    writtenFilenames.add(filename);
     const targetPath = join(patternsDir, filename);
     if (item.preservedMarkdown !== undefined) {
       writeFileSync(targetPath, item.preservedMarkdown);
@@ -376,6 +378,14 @@ export async function applyIncrementalDecisions(params: {
       writeFileSync(targetPath, markdown);
     }
   });
+
+  // Remove superseded filenames (e.g. a survivor renumbered after a removal)
+  // only after every write above succeeded, so a failure keeps prior files.
+  for (const rec of existing) {
+    if (writtenFilenames.has(rec.filename)) continue;
+    const stalePath = join(patternsDir, rec.filename);
+    if (existsSync(stalePath)) rmSync(stalePath, { force: true });
+  }
 
   const updatedProfile: RepoProfile = {
     ...params.report.profile,
