@@ -109,6 +109,8 @@ function runGitSync(args: string[], cwd: string): { ok: boolean; stdout: string;
 }
 
 export interface GitDeltaSummary {
+  /** False when the git range commands failed (e.g. baseline commit pruned in a shallow clone); changedFiles is then meaningless. */
+  deltaOk: boolean;
   gitLog: string;
   diffStat: string;
   changedFiles: string[];
@@ -152,6 +154,7 @@ export function computeGitDelta(repoRoot: string, fromSha: string, toSha = "HEAD
   const rawDelta = chunks.join("\n");
   const { text: boundedDelta } = truncateToTokens(rawDelta, DELTA_TOKEN_CAP);
   return {
+    deltaOk: logRes.ok && statRes.ok && namesRes.ok,
     gitLog: logRes.ok ? logRes.stdout : "",
     diffStat: statRes.ok ? statRes.stdout : "",
     changedFiles,
@@ -461,6 +464,12 @@ export async function runIncrementalUpdate(params: {
   }
 
   const delta = computeGitDelta(params.repoRoot, fromSha, toSha);
+  if (!delta.deltaOk) {
+    return {
+      status: "fallback_to_full",
+      reason: `Git delta ${fromSha.slice(0, 8)}..${toSha.slice(0, 8)} could not be computed (baseline commit unavailable, e.g. shallow clone); stored baseline left unchanged`,
+    };
+  }
   if (delta.changedSourceFiles.length === 0) {
     const historyEntry: UpdateHistoryEntry = {
       fromSha,
