@@ -242,6 +242,44 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
     }
   });
 
+  test("computeGitDelta resolves unicode, space, and newline filenames to real paths", () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-nul-"));
+    try {
+      const repoDir = join(base, "repo");
+      mkdirSync(join(repoDir, "src"), { recursive: true });
+      runGit(["init"], repoDir);
+      runGit(["config", "user.email", "test@example.com"], repoDir);
+      runGit(["config", "user.name", "Test"], repoDir);
+      writeFileSync(join(repoDir, "src/plain.ts"), "export const plain = 0;\n");
+      runGit(["add", "."], repoDir);
+      runGit(["commit", "-m", "init"], repoDir);
+      const firstSha = runGit(["rev-parse", "HEAD"], repoDir);
+
+      // Filenames Git C-quotes (non-ASCII) or that break newline splitting/trimming.
+      writeFileSync(join(repoDir, "src/café.ts"), "export const cafeMarker = 1;\n");
+      writeFileSync(join(repoDir, "src/my file.ts"), "export const spacedMarker = 2;\n");
+      writeFileSync(join(repoDir, "src/line\nbreak.ts"), "export const newlineMarker = 3;\n");
+      writeFileSync(join(repoDir, "src/plain.ts"), "export const plainMarker = 4;\n");
+      runGit(["add", "."], repoDir);
+      runGit(["commit", "-m", "add special filenames"], repoDir);
+      const secondSha = runGit(["rev-parse", "HEAD"], repoDir);
+
+      const delta = computeGitDelta(repoDir, firstSha, secondSha);
+      expect(delta.changedFiles.sort()).toEqual(
+        ["src/café.ts", "src/line\nbreak.ts", "src/my file.ts", "src/plain.ts"].sort(),
+      );
+      expect(delta.changedSourceFiles.sort()).toEqual(delta.changedFiles.sort());
+      // The real paths must resolve to actual patches and current source content.
+      expect(delta.boundedDelta).toContain("### Diff: src/café.ts");
+      expect(delta.boundedDelta).toContain("+export const cafeMarker = 1;");
+      expect(delta.boundedDelta).toContain("export const spacedMarker = 2;");
+      expect(delta.boundedDelta).toContain("export const newlineMarker = 3;");
+      expect(delta.boundedDelta).toContain("export const plainMarker = 4;");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   test("promotes experimental_technique to production_proven and deprecates deleted code", async () => {
     const base = mkdtempSync(join(tmpdir(), "distill-inc-apply-"));
     try {

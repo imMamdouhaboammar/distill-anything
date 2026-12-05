@@ -94,16 +94,22 @@ export function isNonSourceDeltaFile(relPath: string): boolean {
   return NON_SOURCE_EXTS.has(ext);
 }
 
-function runGitSync(args: string[], cwd: string): { ok: boolean; stdout: string; stderr: string } {
+function runGitSync(
+  args: string[],
+  cwd: string,
+  opts?: { trim?: boolean },
+): { ok: boolean; stdout: string; stderr: string } {
   const proc = Bun.spawnSync(["git", ...args], {
     cwd,
     stdout: "pipe",
     stderr: "pipe",
     env: { ...process.env, GIT_LFS_SKIP_SMUDGE: "1" },
   });
+  const stdout = new TextDecoder().decode(proc.stdout);
   return {
     ok: proc.exitCode === 0,
-    stdout: new TextDecoder().decode(proc.stdout).trim(),
+    // trim:false preserves NUL-delimited records and literal leading/trailing whitespace in paths.
+    stdout: opts?.trim === false ? stdout : stdout.trim(),
     stderr: new TextDecoder().decode(proc.stderr).trim(),
   };
 }
@@ -121,10 +127,11 @@ export interface GitDeltaSummary {
 export function computeGitDelta(repoRoot: string, fromSha: string, toSha = "HEAD"): GitDeltaSummary {
   const logRes = runGitSync(["log", "--oneline", `${fromSha}..${toSha}`], repoRoot);
   const statRes = runGitSync(["diff", "--stat", `${fromSha}..${toSha}`], repoRoot);
-  const namesRes = runGitSync(["diff", "--name-only", `${fromSha}..${toSha}`], repoRoot);
+  // -z emits raw NUL-delimited paths: no C-quoting of non-ASCII names, no newline splitting.
+  const namesRes = runGitSync(["diff", "--name-only", "-z", `${fromSha}..${toSha}`], repoRoot, { trim: false });
 
   const changedFiles = namesRes.ok && namesRes.stdout
-    ? namesRes.stdout.split("\n").map((l) => l.trim()).filter(Boolean)
+    ? namesRes.stdout.split("\0").filter(Boolean)
     : [];
   const changedSourceFiles = changedFiles.filter((f) => !isNonSourceDeltaFile(f));
 
