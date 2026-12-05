@@ -22,11 +22,14 @@ export interface OrgScanOptions {
   includeArchived: boolean;
   concurrency: number;
   cloneTimeoutMs?: number;
+  requestTimeoutMs?: number;
   onWarn?: (msg: string) => void;
   onInfo?: (msg: string) => void;
 }
 
 const DEFAULT_CLONE_TIMEOUT_MS = 45_000;
+/** Per-request deadline for GitHub repository-list requests during org discovery. */
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
 /** Resolves a GitHub token from GITHUB_TOKEN, GH_TOKEN, or `gh auth token`. */
 export function resolveGitHubToken(): string | null {
@@ -140,6 +143,9 @@ async function fetchOrgRepos(
   const collected: GitHubRepoSummary[] = [];
   const maxPages = 5;
   const maxSizeMb = options.maxSizeMb ?? 150;
+  // Each page request carries its own deadline, so total discovery time is
+  // bounded by maxPages * requestTimeoutMs even if GitHub stalls.
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 
   for (let page = 1; page <= maxPages; page++) {
     const url =
@@ -153,21 +159,37 @@ async function fetchOrgRepos(
       headers.Authorization = `Bearer ${token}`;
     }
 
-    const res = await fetch(url, { headers });
-    if (!res.ok) {
-      if (res.status === 404) {
-        throw new Error(`GitHub organization "${org}" was not found (404).`);
+    // The abort signal also bounds body reads, so a stalled response body
+    // cannot hang discovery after headers arrive.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
+    let raw: unknown[];
+    try {
+      const res = await fetch(url, { headers, signal: controller.signal });
+      if (!res.ok) {
+        if (res.status === 404) {
+          throw new Error(`GitHub organization "${org}" was not found (404).`);
+        }
+        if (res.status === 403 || res.status === 429) {
+          const remaining = res.headers.get("x-ratelimit-remaining");
+          throw new Error(
+            `GitHub API rate limit or permission error (${res.status}, remaining=${remaining ?? "unknown"}). Set GITHUB_TOKEN or run \`gh auth login\`.`,
+          );
+        }
+        throw new Error(`GitHub API error (${res.status}): ${await res.text()}`);
       }
-      if (res.status === 403 || res.status === 429) {
-        const remaining = res.headers.get("x-ratelimit-remaining");
+
+      raw = (await res.json()) as unknown[];
+    } catch (err) {
+      if (controller.signal.aborted) {
         throw new Error(
-          `GitHub API rate limit or permission error (${res.status}, remaining=${remaining ?? "unknown"}). Set GITHUB_TOKEN or run \`gh auth login\`.`,
+          `GitHub API request timed out after ${Math.round(requestTimeoutMs / 1000)}s while listing repositories for organization "${org}". Check your network connection and try again.`,
         );
       }
-      throw new Error(`GitHub API error (${res.status}): ${await res.text()}`);
+      throw err;
+    } finally {
+      clearTimeout(timer);
     }
-
-    const raw = (await res.json()) as unknown[];
     if (!Array.isArray(raw) || raw.length === 0) break;
 
     for (const item of raw) {
