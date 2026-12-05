@@ -100,21 +100,218 @@ const EXPORT_TYPE_NODES = new Set([
   "struct_specifier",
 ]);
 
+// Returns the index just past a quoted string starting at i (content[i] is the quote).
+function scanQuotedEnd(content: string, i: number, quote: string): number {
+  const n = content.length;
+  let j = i + 1;
+  while (j < n) {
+    const c = content[j]!;
+    if (c === "\\") {
+      j += 2;
+      continue;
+    }
+    if (c === quote) return j + 1;
+    if (c === "\n") return j;
+    j++;
+  }
+  return j;
+}
+
+// Returns the index just past a template literal starting at i, honoring ${ } nesting.
+function scanTemplateEnd(content: string, i: number): number {
+  const n = content.length;
+  let j = i + 1;
+  while (j < n) {
+    const c = content[j]!;
+    if (c === "\\") {
+      j += 2;
+      continue;
+    }
+    if (c === "`") return j + 1;
+    if (c === "$" && content[j + 1] === "{") {
+      j = scanInterpolationEnd(content, j + 2);
+      continue;
+    }
+    j++;
+  }
+  return j;
+}
+
+// Returns the index just past the } matching the ${ that ends just before j.
+function scanInterpolationEnd(content: string, j: number): number {
+  const n = content.length;
+  let depth = 1;
+  while (j < n && depth > 0) {
+    const c = content[j]!;
+    if (c === "{") {
+      depth++;
+      j++;
+    } else if (c === "}") {
+      depth--;
+      j++;
+    } else if (c === '"' || c === "'") {
+      j = scanQuotedEnd(content, j, c);
+    } else if (c === "`") {
+      j = scanTemplateEnd(content, j);
+    } else if (c === "/" && content[j + 1] === "/") {
+      while (j < n && content[j] !== "\n") j++;
+    } else if (c === "/" && content[j + 1] === "*") {
+      const end = content.indexOf("*/", j + 2);
+      j = end === -1 ? n : end + 2;
+    } else {
+      j++;
+    }
+  }
+  return j;
+}
+
+/**
+ * Character ranges occupied by comments and string literals. The import
+ * regexes below run on raw text, so a match starting inside one of these
+ * ranges is import-like text in a comment or string, not a real dependency.
+ * shortcut: C++ raw strings are not lexed; their contents are scanned as code.
+ */
+type NonCodeRange = readonly [number, number, "comment" | "string"];
+
+function computeNonCodeRanges(content: string, language: string): NonCodeRange[] {
+  const ranges: NonCodeRange[] = [];
+  const n = content.length;
+  let i = 0;
+
+  if (language === "python") {
+    while (i < n) {
+      const ch = content[i]!;
+      if (ch === "#") {
+        const start = i;
+        while (i < n && content[i] !== "\n") i++;
+        ranges.push([start, i, "comment"]);
+      } else if (ch === '"' || ch === "'") {
+        const start = i;
+        const triple = content.startsWith(ch.repeat(3), i);
+        if (triple) {
+          i += 3;
+          while (i < n) {
+            if (content[i] === "\\") {
+              i += 2;
+              continue;
+            }
+            if (content.startsWith(ch.repeat(3), i)) {
+              i += 3;
+              break;
+            }
+            i++;
+          }
+        } else {
+          i = scanQuotedEnd(content, i, ch);
+        }
+        ranges.push([start, i, "string"]);
+      } else {
+        i++;
+      }
+    }
+    return ranges;
+  }
+
+  if (!["typescript", "tsx", "javascript", "rust", "go", "cpp", "cuda"].includes(language)) {
+    return ranges;
+  }
+
+  const nestBlocks = language === "rust";
+  const templateLiterals = ["typescript", "tsx", "javascript"].includes(language);
+  while (i < n) {
+    const ch = content[i]!;
+    const next = content[i + 1];
+    if (ch === "/" && next === "/") {
+      const start = i;
+      while (i < n && content[i] !== "\n") i++;
+      ranges.push([start, i, "comment"]);
+    } else if (ch === "/" && next === "*") {
+      const start = i;
+      i += 2;
+      let depth = 1;
+      while (i < n && depth > 0) {
+        if (nestBlocks && content[i] === "/" && content[i + 1] === "*") {
+          depth++;
+          i += 2;
+        } else if (content[i] === "*" && content[i + 1] === "/") {
+          depth--;
+          i += 2;
+        } else {
+          i++;
+        }
+      }
+      ranges.push([start, i, "comment"]);
+    } else if (language === "rust" && ch === "r" && (next === '"' || next === "#")) {
+      // Rust raw string: r"..." or r#"..."# (br"..." reaches here at the r as well).
+      let j = i + 1;
+      let hashes = 0;
+      while (content[j] === "#") {
+        hashes++;
+        j++;
+      }
+      if (content[j] !== '"') {
+        i++;
+        continue;
+      }
+      const closer = `"${"#".repeat(hashes)}`;
+      const end = content.indexOf(closer, j + 1);
+      const stop = end === -1 ? n : end + closer.length;
+      ranges.push([i, stop, "string"]);
+      i = stop;
+    } else if (ch === '"') {
+      const end = scanQuotedEnd(content, i, ch);
+      ranges.push([i, end, "string"]);
+      i = end;
+    } else if (ch === "`") {
+      const end = templateLiterals
+        ? scanTemplateEnd(content, i)
+        : content.indexOf("`", i + 1) === -1
+          ? n
+          : content.indexOf("`", i + 1) + 1; // Go raw string: no escapes or interpolation
+      ranges.push([i, end, "string"]);
+      i = end;
+    } else if (ch === "'") {
+      if (templateLiterals) {
+        const end = scanQuotedEnd(content, i, ch);
+        ranges.push([i, end, "string"]);
+        i = end;
+      } else {
+        // Char/rune literal is exactly one character or escape between quotes;
+        // anything else (e.g. a Rust lifetime) is ordinary code.
+        const m = /^'(\\[\s\S]|[^\\'\n])'/.exec(content.slice(i, i + 5));
+        if (m) {
+          ranges.push([i, i + m[0].length, "string"]);
+          i += m[0].length;
+        } else {
+          i++;
+        }
+      }
+    } else {
+      i++;
+    }
+  }
+  return ranges;
+}
+
 function extractImportsFromText(content: string, language: string): string[] {
   const specs: string[] = [];
+  const nonCode = computeNonCodeRanges(content, language);
+  const inNonCode = (idx: number): boolean => nonCode.some(([s, e]) => idx >= s && idx < e);
+  const inComment = (idx: number): boolean =>
+    nonCode.some(([s, e, kind]) => kind === "comment" && idx >= s && idx < e);
   if (["typescript", "tsx", "javascript"].includes(language)) {
     const re = /(?:from|import|require\()\s*['"]([^'"]+)['"]/g;
     for (const m of content.matchAll(re)) {
-      if (m[1]) specs.push(m[1]);
+      if (m[1] && !inNonCode(m.index)) specs.push(m[1]);
     }
   } else if (language === "python") {
     const fromRe = /^\s*from\s+(\.+[\w.]*|[a-zA-Z_][\w.]*)\s+import\b/gm;
     for (const m of content.matchAll(fromRe)) {
-      if (m[1]) specs.push(m[1]);
+      if (m[1] && !inNonCode(m.index)) specs.push(m[1]);
     }
     const impRe = /^\s*import\s+([a-zA-Z_][\w.]*(?:\s*,\s*[a-zA-Z_][\w.]*)*)/gm;
     for (const m of content.matchAll(impRe)) {
-      if (m[1]) {
+      if (m[1] && !inNonCode(m.index)) {
         for (const part of m[1].split(",")) {
           const mod = part.trim().split(/\s+as\s+/)[0]?.trim();
           if (mod) specs.push(mod);
@@ -124,28 +321,33 @@ function extractImportsFromText(content: string, language: string): string[] {
   } else if (language === "cpp" || language === "cuda") {
     const re = /^\s*#include\s+"([^"]+)"/gm;
     for (const m of content.matchAll(re)) {
-      if (m[1]) specs.push(m[1]);
+      if (m[1] && !inNonCode(m.index)) specs.push(m[1]);
     }
   } else if (language === "rust") {
     const modRe = /^\s*(?:pub\s+)?mod\s+(\w+)\s*;/gm;
     for (const m of content.matchAll(modRe)) {
-      if (m[1]) specs.push(`./${m[1]}`);
+      if (m[1] && !inNonCode(m.index)) specs.push(`./${m[1]}`);
     }
     const useRe = /^\s*(?:pub\s+)?use\s+((?:crate|super|self)::[\w:]+)/gm;
     for (const m of content.matchAll(useRe)) {
-      if (m[1]) specs.push(m[1]);
+      if (m[1] && !inNonCode(m.index)) specs.push(m[1]);
     }
   } else if (language === "go") {
     const singleRe = /^\s*import\s+"([^"]+)"/gm;
     for (const m of content.matchAll(singleRe)) {
-      if (m[1]) specs.push(m[1]);
+      if (m[1] && !inNonCode(m.index)) specs.push(m[1]);
     }
     const blockRe = /import\s*\(([\s\S]*?)\)/g;
     for (const m of content.matchAll(blockRe)) {
+      if (inNonCode(m.index)) continue;
       const inner = m[1] ?? "";
+      const innerStart = m.index + m[0].indexOf("(") + 1;
+      let offset = 0;
       for (const line of inner.split("\n")) {
-        const str = line.match(/"([^"]+)"/)?.[1];
-        if (str) specs.push(str);
+        const sm = line.match(/"([^"]+)"/);
+        // The spec is itself a string literal; only a surrounding comment disqualifies it.
+        if (sm?.[1] && !inComment(innerStart + offset + (sm.index ?? 0))) specs.push(sm[1]);
+        offset += line.length + 1;
       }
     }
   }
