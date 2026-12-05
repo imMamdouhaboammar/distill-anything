@@ -44,6 +44,16 @@ function extractCitedPaths(markdown: string): string[] {
   return Array.from(paths);
 }
 
+function extractIndexedPatternFiles(markdown: string): string[] {
+  const files = new Set<string>();
+  const linkRegex = /references\/patterns\/([A-Za-z0-9._-]+\.md)/g;
+  for (const match of markdown.matchAll(linkRegex)) {
+    const file = match[1];
+    if (file) files.add(file);
+  }
+  return Array.from(files);
+}
+
 /** Deterministically verifies a compiled skill directory against token caps, report schema, and optional disk citations. */
 export function verifySkillDirectory(skillDir: string, repoPath?: string): SkillVerifyResult {
   const absDir = resolve(skillDir);
@@ -54,11 +64,13 @@ export function verifySkillDirectory(skillDir: string, repoPath?: string): Skill
   const skillIndexExists = existsSync(skillMdPath);
   let skillIndexTokens = 0;
   let skillIndexWithinCap = false;
+  let skillMdContent: string | undefined;
 
   if (!skillIndexExists) {
     errors.push(`Missing SKILL.md in ${absDir}`);
   } else {
-    skillIndexTokens = countTokens(readFileSync(skillMdPath, "utf8"));
+    skillMdContent = readFileSync(skillMdPath, "utf8");
+    skillIndexTokens = countTokens(skillMdContent);
     skillIndexWithinCap = skillIndexTokens <= SKILL_INDEX_MAX_TOKENS;
     if (!skillIndexWithinCap) {
       errors.push(`SKILL.md exceeds ${SKILL_INDEX_MAX_TOKENS} token cap (${skillIndexTokens} tokens)`);
@@ -97,43 +109,62 @@ export function verifySkillDirectory(skillDir: string, repoPath?: string): Skill
     ? (resolvedRepo.endsWith(sep) ? resolvedRepo : `${resolvedRepo}${sep}`)
     : undefined;
 
-  if (existsSync(patternsDir)) {
-    const entries = readdirSync(patternsDir)
-      .filter((f) => f.endsWith(".md"))
-      .sort();
+  const patternsDirExists = existsSync(patternsDir);
+  const entries = patternsDirExists
+    ? readdirSync(patternsDir)
+        .filter((f) => f.endsWith(".md"))
+        .sort()
+    : [];
 
-    for (const entry of entries) {
-      const fullPath = join(patternsDir, entry);
-      const content = readFileSync(fullPath, "utf8");
-      const tokens = countTokens(content);
-      const withinCap = tokens <= PATTERN_FILE_MAX_TOKENS;
-      if (!withinCap) {
-        errors.push(`references/patterns/${entry} exceeds ${PATTERN_FILE_MAX_TOKENS} token cap (${tokens} tokens)`);
-      }
+  for (const entry of entries) {
+    const fullPath = join(patternsDir, entry);
+    const content = readFileSync(fullPath, "utf8");
+    const tokens = countTokens(content);
+    const withinCap = tokens <= PATTERN_FILE_MAX_TOKENS;
+    if (!withinCap) {
+      errors.push(`references/patterns/${entry} exceeds ${PATTERN_FILE_MAX_TOKENS} token cap (${tokens} tokens)`);
+    }
 
-      const missingCitedPaths: string[] = [];
-      const traversalPaths: string[] = [];
-      if (resolvedRepo && normalizedRepo) {
-        for (const cited of extractCitedPaths(content)) {
-          const target = resolve(resolvedRepo, cited);
-          if (target !== resolvedRepo && !target.startsWith(normalizedRepo)) {
-            traversalPaths.push(cited);
-            errors.push(`Path traversal in ${entry}: ${cited}`);
-          } else if (!existsSync(target)) {
-            missingCitedPaths.push(cited);
-            errors.push(`Missing cited file in ${entry}: ${cited}`);
-          }
+    const missingCitedPaths: string[] = [];
+    const traversalPaths: string[] = [];
+    if (resolvedRepo && normalizedRepo) {
+      for (const cited of extractCitedPaths(content)) {
+        const target = resolve(resolvedRepo, cited);
+        if (target !== resolvedRepo && !target.startsWith(normalizedRepo)) {
+          traversalPaths.push(cited);
+          errors.push(`Path traversal in ${entry}: ${cited}`);
+        } else if (!existsSync(target)) {
+          missingCitedPaths.push(cited);
+          errors.push(`Missing cited file in ${entry}: ${cited}`);
         }
       }
-
-      patterns.push({
-        file: entry,
-        tokens,
-        withinCap,
-        missingCitedPaths,
-        traversalPaths,
-      });
     }
+
+    patterns.push({
+      file: entry,
+      tokens,
+      withinCap,
+      missingCitedPaths,
+      traversalPaths,
+    });
+  }
+
+  const indexedPatternFiles = skillMdContent ? extractIndexedPatternFiles(skillMdContent) : [];
+  const patternsKept = parsedReport?.patternsKept ?? 0;
+  if (!patternsDirExists && (patternsKept > 0 || indexedPatternFiles.length > 0)) {
+    errors.push(
+      `Missing references/patterns directory but the report claims ${patternsKept} kept pattern(s) and SKILL.md references ${indexedPatternFiles.length} pattern file(s)`,
+    );
+  }
+  for (const file of indexedPatternFiles) {
+    if (!entries.includes(file)) {
+      errors.push(`SKILL.md references missing pattern file: references/patterns/${file}`);
+    }
+  }
+  if (parsedReport && patternsKept > entries.length) {
+    errors.push(
+      `distill-report.json claims ${patternsKept} kept pattern(s) but only ${entries.length} pattern file(s) found in references/patterns`,
+    );
   }
 
   return {
