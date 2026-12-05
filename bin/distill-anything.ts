@@ -17,7 +17,7 @@ import { extractPatternsFromFindings } from "../src/stages/03-miner/from-finding
 import { runNoveltyGate } from "../src/stages/04-novelty/judge";
 import { renderPatternFile } from "../src/stages/05-compiler/render-pattern";
 import { renderSkillIndex } from "../src/stages/05-compiler/render-skill";
-import { MergeInputError, mergeSkills } from "../src/stages/06-merge/synthesize";
+import { aggregateMergedMaturity, MergeInputError, mergeSkills } from "../src/stages/06-merge/synthesize";
 import { formatOrgScanTable, scanOrganization } from "../src/stages/org-scan/scanner";
 import {
   DEFAULT_AWESOME_REPO,
@@ -435,14 +435,7 @@ function writeMergedArtifacts(
       languages: [{ language: "multi", fileCount: merged.compiledPatterns.length, loc: 0, sharePercent: 100 }],
       totalFilesScanned: merged.loadedSkills.length,
       skippedOversizedFiles: [],
-      maturity: {
-        classification: "production",
-        hasCiWorkflows: true,
-        hasBenchmarks: false,
-        hasStrictTyping: true,
-        testToSourceRatio: 1,
-        experimentalMarkersPerKloc: 0,
-      },
+      maturity: aggregateMergedMaturity(merged.loadedSkills.map((s) => s.report.profile.maturity)),
     },
     outputPath: outSkillDir,
     groundingMode: "verified_disk",
@@ -455,6 +448,7 @@ function writeMergedArtifacts(
       repoName: s.report.profile.repoName,
       source: s.report.profile.source,
       commitSha: s.report.profile.commitSha,
+      maturity: s.report.profile.maturity,
     })),
     costs: budget.getEntries(),
     totalCostUsd: Number(budget.getTotalCostUsd().toFixed(6)),
