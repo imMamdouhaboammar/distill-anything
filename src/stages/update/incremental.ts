@@ -444,7 +444,17 @@ export async function runIncrementalUpdate(params: {
     return { status: "fallback_to_full", reason: `No existing report at ${reportPath}` };
   }
 
-  const parsed = DistillReportSchema.safeParse(JSON.parse(readFileSync(reportPath, "utf8")));
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(readFileSync(reportPath, "utf8"));
+  } catch {
+    return {
+      status: "fallback_to_full",
+      reason: `Existing report at ${reportPath} is not valid JSON (malformed or truncated)`,
+    };
+  }
+
+  const parsed = DistillReportSchema.safeParse(decoded);
   if (!parsed.success || !parsed.data.profile.commitSha) {
     return { status: "fallback_to_full", reason: "Existing report missing valid lastCommitSha" };
   }
