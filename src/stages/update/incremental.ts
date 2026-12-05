@@ -9,7 +9,12 @@ import { countTokens, formatNumberedLines, truncateToTokens } from "../../core/t
 import { CandidatePatternSchema, type CandidatePattern } from "../../schemas/pattern";
 import type { VerifiedPattern } from "../../schemas/novelty";
 import type { RepoProfile } from "../../schemas/repo-profile";
-import { DistillReportSchema, type DistillReport, type UpdateHistoryEntry } from "../../schemas/report";
+import {
+  DistillReportSchema,
+  type DistillReport,
+  type DroppedPatternLog,
+  type UpdateHistoryEntry,
+} from "../../schemas/report";
 import { groundCandidatePatterns } from "../03-miner/grounder";
 import { runNoveltyGate } from "../04-novelty/judge";
 import { renderPatternFile } from "../05-compiler/render-pattern";
@@ -328,8 +333,17 @@ export async function applyIncrementalDecisions(params: {
   }
 
   const allNewCandidates = [...params.decisions.additions, ...replacementCandidates];
+  // Per-update reporting aggregates: this run's attempted candidates, grounding
+  // failures, and stage drop records (grounder + novelty gate), merged into the
+  // report with cumulative semantics below.
+  let updateCandidates = 0;
+  let updateGroundingFailures = 0;
+  const updateDropped: DroppedPatternLog[] = [];
   if (allNewCandidates.length > 0) {
     const grounded = groundCandidatePatterns(allNewCandidates, params.analysisRoot);
+    updateCandidates = allNewCandidates.length;
+    updateGroundingFailures = grounded.groundingFailures;
+    updateDropped.push(...grounded.dropped);
     let verifiedAdditions: VerifiedPattern[] = [];
 
     if (params.skipNovelty) {
@@ -356,6 +370,7 @@ export async function applyIncrementalDecisions(params: {
         minNovelty: params.minNovelty,
       });
       verifiedAdditions = novelty.kept;
+      updateDropped.push(...novelty.dropped);
     }
 
     for (const vp of verifiedAdditions) {
@@ -405,6 +420,12 @@ export async function applyIncrementalDecisions(params: {
   const updatedReport: DistillReport = {
     ...params.report,
     profile: updatedProfile,
+    // Cumulative semantics: the report covers the skill's whole lifetime (like
+    // costs and updateHistory), so this update's candidates, grounding failures,
+    // and drop records are added to the prior totals instead of being discarded.
+    totalCandidatesExtracted: params.report.totalCandidatesExtracted + updateCandidates,
+    groundingFailures: params.report.groundingFailures + updateGroundingFailures,
+    patternsDropped: [...params.report.patternsDropped, ...updateDropped],
     patternsKept: finalPatterns.length,
     costs: [...params.report.costs, ...params.budget.getEntries()],
     totalCostUsd: Number((params.report.totalCostUsd + params.budget.getTotalCostUsd()).toFixed(6)),
