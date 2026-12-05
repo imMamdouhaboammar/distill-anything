@@ -5,6 +5,8 @@ import { join, resolve } from "node:path";
 import { evaluateDistillHook } from "../../hooks/distill-hook";
 import { executeMcpTool, MCP_TOOLS } from "../../src/mcp/server";
 import { verifySkillDirectory } from "../../src/mcp/verify";
+import type { VerifiedPattern } from "../../src/schemas/novelty";
+import { renderPatternFile } from "../../src/stages/05-compiler/render-pattern";
 
 const REPO_ROOT = resolve(import.meta.dir, "../..");
 
@@ -139,6 +141,102 @@ describe("distill-anything plugin bundle", () => {
         "# Broken\n\nCited: `does/not/exist.ts:1-5`\n",
         "utf8",
       );
+      const failRes = verifySkillDirectory(skillDir, REPO_ROOT);
+      expect(failRes.ok).toBe(false);
+      expect(failRes.patterns[0]?.missingCitedPaths).toEqual(["does/not/exist.ts"]);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  test("verifySkillDirectory recognizes citations emitted by renderPatternFile", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "distill-verify-renderer-test-"));
+    try {
+      const skillDir = join(tmp, "sample-skill");
+      const patternsDir = join(skillDir, "references", "patterns");
+      mkdirSync(patternsDir, { recursive: true });
+
+      writeFileSync(join(skillDir, "SKILL.md"), "---\nname: sample-skill\ndescription: Test.\n---\n# Sample\n", "utf8");
+      writeFileSync(
+        join(skillDir, "distill-report.json"),
+        JSON.stringify({
+          version: "1.0",
+          profile: {
+            source: REPO_ROOT,
+            repoName: "REPO-TO-SKILL",
+            skillSlug: "sample-skill",
+            commitSha: null,
+            subpath: ".",
+            analyzedAt: new Date().toISOString(),
+            primaryLanguage: "typescript",
+            languages: [{ language: "typescript", fileCount: 1, loc: 10, sharePercent: 100 }],
+            totalFilesScanned: 1,
+            skippedOversizedFiles: [],
+            maturity: {
+              classification: "production",
+              hasCiWorkflows: true,
+              hasBenchmarks: false,
+              hasStrictTyping: true,
+              testToSourceRatio: 0.5,
+              experimentalMarkersPerKloc: 0,
+            },
+          },
+          outputPath: skillDir,
+          groundingMode: "verified_disk",
+          totalCandidatesExtracted: 1,
+          groundingFailures: 0,
+          patternsKept: 1,
+          patternsDropped: [],
+          costs: [],
+          totalCostUsd: 0,
+          skillIndexTokens: 20,
+        }),
+        "utf8",
+      );
+
+      const fixture = (filePath: string): VerifiedPattern => ({
+        pattern: {
+          id: "citation-fixture",
+          title: "Citation Fixture Pattern",
+          category: "testing_verification",
+          maturityTag: "production_proven",
+          evidenceStatus: "seen_explicit",
+          problemStatement: "Compiled patterns cite source files that downstream verification must be able to resolve on disk.",
+          naiveApproach: "Trusting the compiled Markdown without checking that its cited source files actually exist on disk.",
+          repoApproach: "The compiler renders each citation as a bold backticked path followed by a (Lines start–end) annotation, and the verifier resolves those paths against the source repository.",
+          tradeOffs: ["Verification only runs when a repository path is supplied to the verifier.", "Citations are checked for existence, not for snippet equality."],
+          whenToApply: ["When validating a compiled skill directory before publishing or installing it."],
+          antiTriggers: ["Do not use this when the source repository is unavailable locally.", "Do not use this as a substitute for grounding checks during mining."],
+          citations: [
+            {
+              filePath,
+              startLine: 1,
+              endLine: 4,
+              verbatimSnippet: "export const EXAMPLE = computeExampleValue();\n",
+            },
+          ],
+          transferableRule: "Always verify generated citations against the real renderer output format, not a hand-written approximation.",
+        },
+        groundingVerified: true,
+        blindBaselineSummary: "Baseline summary for the citation fixture pattern.",
+        audit: {
+          noveltyScore: 4,
+          transferabilityScore: 4,
+          antiTriggerQuality: "adequate",
+          verdict: "keep",
+          reasoning: "The fixture exercises the exact citation syntax the production compiler emits into pattern files.",
+        },
+      });
+
+      const valid = renderPatternFile(fixture("src/core/tokens.ts"), "typescript");
+      expect(valid.markdown).toContain("**`src/core/tokens.ts` (Lines 1–4)**");
+      writeFileSync(join(patternsDir, "01-test.md"), valid.markdown, "utf8");
+      const okRes = verifySkillDirectory(skillDir, REPO_ROOT);
+      expect(okRes.ok).toBe(true);
+      expect(okRes.patterns[0]?.missingCitedPaths).toEqual([]);
+
+      const broken = renderPatternFile(fixture("does/not/exist.ts"), "typescript");
+      writeFileSync(join(patternsDir, "01-test.md"), broken.markdown, "utf8");
       const failRes = verifySkillDirectory(skillDir, REPO_ROOT);
       expect(failRes.ok).toBe(false);
       expect(failRes.patterns[0]?.missingCitedPaths).toEqual(["does/not/exist.ts"]);

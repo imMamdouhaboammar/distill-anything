@@ -41,6 +41,12 @@ function extractCitedPaths(markdown: string): string[] {
     const filePath = match[1]?.trim();
     if (filePath) paths.add(filePath);
   }
+  // Compiler format (render-pattern.ts): **`path` (Lines start–end)** — path in backticks, range as a separate annotation.
+  const compilerRegex = /\*\*`([^`]+)`\s+\(Lines\s+\d+\s*[–-]\s*\d+\)\*\*/g;
+  for (const match of markdown.matchAll(compilerRegex)) {
+    const filePath = match[1]?.trim();
+    if (filePath) paths.add(filePath);
+  }
   return Array.from(paths);
 }
 
