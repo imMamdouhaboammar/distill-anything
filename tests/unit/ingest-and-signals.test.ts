@@ -186,3 +186,78 @@ describe("Ingest & SignalBundler", () => {
     expect(commits[0]?.subject).toContain("perf: avoid lock contention");
   });
 });
+
+describe("git-miner full keyword forms", () => {
+  let kwRepoDir: string;
+  let mined: ReturnType<typeof mineHighSignalCommits>;
+
+  // Full inflections of the perf/architecture keyword stems: each subject
+  // carries exactly one such form and no other signal keyword.
+  const positiveSubjects = [
+    "optimize the frame scheduler",
+    "optimization of the render loop",
+    "reduce allocation churn in the hot path",
+    "improve concurrency in worker dispatch",
+    "make worker dispatch concurrent",
+    "document the pipeline architecture",
+    "adopt architectural layering for stages",
+    "guarantee idempotency for publish retries",
+    "improve performance of the render loop",
+  ];
+  // Keyword stems appearing only as unrelated substrings must not match.
+  const negativeSubjects = [
+    "fix malloc double-free in native shim",
+    "deallocate buffers on shutdown",
+  ];
+
+  beforeAll(() => {
+    kwRepoDir = mkdtempSync(join(tmpdir(), "distill-kw-"));
+    git(["init"], kwRepoDir);
+    git(["config", "user.email", "test@example.com"], kwRepoDir);
+    git(["config", "user.name", "Test User"], kwRepoDir);
+    writeFileSync(join(kwRepoDir, "seed.ts"), "export const seed = 0;\n");
+    git(["add", "."], kwRepoDir);
+    git(["commit", "-m", "chore: initial commit"], kwRepoDir);
+
+    [...positiveSubjects, ...negativeSubjects].forEach((subject, i) => {
+      writeFileSync(join(kwRepoDir, `f${i}.ts`), `export const v = ${i};\n`);
+      git(["add", "."], kwRepoDir);
+      git(["commit", "-m", subject], kwRepoDir);
+    });
+
+    mined = mineHighSignalCommits({
+      repoRoot: kwRepoDir,
+      gitDepth: 50,
+      maxCommits: 20,
+      tokenBudget: 60_000,
+      coreFilePaths: new Set<string>(),
+    });
+    // Fixture setup spawns many git subprocesses; allow headroom under load.
+  }, 60_000);
+
+  afterAll(() => {
+    rmSync(kwRepoDir, { recursive: true, force: true });
+  });
+
+  it("selects commits whose subjects use full keyword inflections", () => {
+    const subjects = mined.map((c) => c.subject);
+    for (const subject of positiveSubjects) {
+      expect(subjects).toContain(subject);
+    }
+    expect(mined).toHaveLength(positiveSubjects.length);
+  });
+
+  it("does not match keyword stems inside unrelated words", () => {
+    const subjects = mined.map((c) => c.subject);
+    for (const subject of negativeSubjects) {
+      expect(subjects).not.toContain(subject);
+    }
+  });
+
+  it("weights full keyword forms in candidate scoring", () => {
+    const alloc = mined.find((c) => c.subject === "reduce allocation churn in the hot path");
+    expect(alloc).toBeDefined();
+    // Base 1.0 + one high-weight match ("allocation") * 1.5; no body/core bonus.
+    expect(alloc?.score).toBe(2.5);
+  });
+});
