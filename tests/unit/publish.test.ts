@@ -229,3 +229,85 @@ describe("publish stage and CLI wiring", () => {
     }
   });
 });
+
+describe("publish --set-default config prerequisite", () => {
+  function seedBareRepo(sandbox: string): string {
+    const bareRepo = join(sandbox, "awesome.git");
+    const seedRepo = join(sandbox, "seed");
+    mkdirSync(bareRepo, { recursive: true });
+    runGit(["init", "--bare", "--initial-branch=main"], bareRepo);
+    runGit(["clone", bareRepo, seedRepo], sandbox);
+    runGit(["config", "user.name", "Test"], seedRepo);
+    runGit(["config", "user.email", "test@example.com"], seedRepo);
+    writeFileSync(join(seedRepo, "README.md"), "# Seed\n");
+    runGit(["add", "-A"], seedRepo);
+    runGit(["commit", "-m", "init"], seedRepo);
+    runGit(["push", "-u", "origin", "main"], seedRepo);
+    return bareRepo;
+  }
+
+  function runPublishCli(skillDir: string, repo: string, configPath: string) {
+    return Bun.spawnSync(
+      ["bun", "run", "bin/distill-anything.ts", "publish", skillDir, "--repo", repo, "--set-default"],
+      {
+        cwd: process.cwd(),
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...process.env, DISTILL_CONFIG_PATH: configPath },
+      },
+    );
+  }
+
+  test("rejects --set-default before publishing when no config exists", () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "distill-setdefault-test-"));
+    try {
+      const bareRepo = seedBareRepo(sandbox);
+      const skillDir = join(sandbox, "skill-a");
+      createSampleSkill(skillDir, "alpha-engine", "concurrency", "rust");
+      const configPath = join(sandbox, "missing", "config.json");
+
+      const proc = runPublishCli(skillDir, bareRepo, configPath);
+      expect(proc.exitCode).not.toBe(0);
+      expect(proc.stderr.toString()).toContain("--set-default");
+      expect(existsSync(configPath)).toBe(false);
+
+      // The rejection happens pre-publish: the bare repo still holds only the seed commit.
+      const log = spawnSync("git", ["-C", bareRepo, "log", "--oneline", "main"], { encoding: "utf8" });
+      expect((log.stdout ?? "").trim().split("\n")).toHaveLength(1);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  }, 60000);
+
+  test("persists the default into an existing config", () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "distill-setdefault-test-"));
+    try {
+      const bareRepo = seedBareRepo(sandbox);
+      const skillDir = join(sandbox, "skill-a");
+      createSampleSkill(skillDir, "alpha-engine", "concurrency", "rust");
+      const configPath = join(sandbox, "config.json");
+      writeFileSync(
+        configPath,
+        JSON.stringify({
+          provider: "codex",
+          model: "gpt-5.4",
+          reasoningEffort: "medium",
+          updatedAt: "2026-11-28T00:00:00.000Z",
+        }),
+      );
+
+      const proc = runPublishCli(skillDir, bareRepo, configPath);
+      expect(proc.exitCode).toBe(0);
+      const saved = JSON.parse(readFileSync(configPath, "utf8")) as {
+        publishRepo?: string;
+        publishBranch?: string;
+        autoPublish?: boolean;
+      };
+      expect(saved.publishRepo).toBe(bareRepo);
+      expect(saved.publishBranch).toBe("main");
+      expect(saved.autoPublish).toBe(true);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  }, 60000);
+});
