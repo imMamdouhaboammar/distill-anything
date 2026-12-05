@@ -15,6 +15,62 @@ describe("BudgetLedger", () => {
   });
 });
 
+describe("BudgetLedger reservations (parallel calls)", () => {
+  // openai:gpt-4o-mini pricing: $0.15/M input, $0.60/M output.
+  // maxOutputTokens 1_000_000 makes each call's estimate ~$0.60.
+  const MODEL = "openai:gpt-4o-mini";
+  const EST_TOKENS = 1_000_000;
+
+  it("rejects the second reservation when combined in-flight estimates exceed the cap", async () => {
+    const ledger = new BudgetLedger(1.0);
+    let releaseFirst!: () => void;
+    const firstCallGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+
+    // Mirrors executeCodexCall: reserve synchronously, await the subprocess, then settle.
+    const runCall = async () => {
+      const reservation = ledger.reserve(MODEL, "prompt", EST_TOKENS);
+      await firstCallGate;
+      return reservation.settle("novelty_judge", MODEL, 0, 0, 1);
+    };
+
+    const first = runCall(); // reserves ~$0.60 synchronously, then awaits
+    expect(ledger.getTotalCostUsd()).toBe(0);
+    expect(() => ledger.reserve(MODEL, "prompt", EST_TOKENS)).toThrow(BudgetExceededError);
+    releaseFirst();
+    await first;
+    expect(ledger.getReservedUsd()).toBe(0);
+  });
+
+  it("settles a reservation against actual usage and frees the unused estimate", () => {
+    const ledger = new BudgetLedger(1.0);
+    const reservation = ledger.reserve(MODEL, "prompt", EST_TOKENS);
+    const entry = reservation.settle("novelty_judge", MODEL, 0, 0, 1);
+    expect(entry.costUsd).toBe(0);
+    expect(ledger.getTotalCostUsd()).toBe(0);
+    expect(ledger.getReservedUsd()).toBe(0);
+    // Full capacity is available again after settling below the estimate.
+    expect(() => ledger.reserve(MODEL, "prompt", EST_TOKENS)).not.toThrow();
+  });
+
+  it("releases a failed call's reservation without leaking capacity", () => {
+    const ledger = new BudgetLedger(1.0);
+    const reservation = ledger.reserve(MODEL, "prompt", EST_TOKENS);
+    reservation.release();
+    reservation.release(); // idempotent
+    expect(ledger.getTotalCostUsd()).toBe(0);
+    expect(ledger.getReservedUsd()).toBe(0);
+    expect(() => ledger.reserve(MODEL, "prompt", EST_TOKENS)).not.toThrow();
+  });
+
+  it("counts outstanding reservations in assertWithinBudget", () => {
+    const ledger = new BudgetLedger(1.0);
+    ledger.reserve(MODEL, "prompt", EST_TOKENS);
+    expect(() => ledger.assertWithinBudget(MODEL, "prompt", EST_TOKENS)).toThrow(BudgetExceededError);
+  });
+});
+
 describe("Novelty Gate deterministic threshold", () => {
   it("requires verdict=keep, novelty>=4, transferability>=3, antiTriggerQuality!=weak", () => {
     expect(

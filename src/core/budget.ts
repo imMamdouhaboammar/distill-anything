@@ -77,10 +77,26 @@ function loadPricingTable(): Record<string, ModelPricing> {
   }
 }
 
+/** Handle for estimated spend reserved synchronously before a call is dispatched. */
+export interface BudgetReservation {
+  readonly estimatedUsd: number;
+  /** Convert the reservation into recorded spend at the call's actual usage. */
+  settle(
+    stage: StageCost["stage"],
+    model: string,
+    inputTokens: number,
+    outputTokens: number,
+    durationMs: number,
+  ): StageCost;
+  /** Release the reservation without recording spend (failed/cancelled call). Idempotent. */
+  release(): void;
+}
+
 export class BudgetLedger {
   private readonly pricing: Record<string, ModelPricing>;
   private readonly entries: StageCost[] = [];
   private spentUsd = 0;
+  private reservedUsd = 0;
 
   constructor(public readonly maxBudgetUsd: number) {
     this.pricing = loadPricingTable();
@@ -103,10 +119,39 @@ export class BudgetLedger {
   assertWithinBudget(modelId: string, promptText: string, maxOutputTokens: number): number {
     const inputTokens = countTokens(promptText);
     const est = this.estimateCallCost(modelId, inputTokens, maxOutputTokens);
-    if (this.spentUsd + est > this.maxBudgetUsd) {
-      throw new BudgetExceededError(this.spentUsd, est, this.maxBudgetUsd);
+    const committedUsd = this.spentUsd + this.reservedUsd;
+    if (committedUsd + est > this.maxBudgetUsd) {
+      throw new BudgetExceededError(committedUsd, est, this.maxBudgetUsd);
     }
     return est;
+  }
+
+  /**
+   * Synchronously reserve a call's estimated cost so parallel callers cannot
+   * oversubscribe the cap between assertion and completion. The caller must
+   * settle() or release() the returned reservation exactly once.
+   */
+  reserve(modelId: string, promptText: string, maxOutputTokens: number): BudgetReservation {
+    const estimatedUsd = this.assertWithinBudget(modelId, promptText, maxOutputTokens);
+    this.reservedUsd += estimatedUsd;
+    let closed = false;
+    const close = (): void => {
+      if (closed) return;
+      closed = true;
+      this.reservedUsd -= estimatedUsd;
+    };
+    return {
+      estimatedUsd,
+      settle: (stage, model, inputTokens, outputTokens, durationMs) => {
+        close();
+        return this.recordUsage(stage, model, inputTokens, outputTokens, durationMs);
+      },
+      release: close,
+    };
+  }
+
+  getReservedUsd(): number {
+    return this.reservedUsd;
   }
 
   recordUsage(

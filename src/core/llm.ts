@@ -213,24 +213,30 @@ async function executeCodexCall(
   params: BaseLlmCallParams & { jsonSchema?: Record<string, unknown> },
 ): Promise<{ text: string; cost: StageCost }> {
   const combinedPrompt = `${params.system ?? ""}\n${params.prompt}`;
-  params.budget.assertWithinBudget(params.modelId, combinedPrompt, params.maxOutputTokens);
+  // Reserve synchronously before dispatch so parallel calls cannot oversubscribe the cap;
+  // the reservation covers all retry attempts and settles at the final call's actual usage.
+  const reservation = params.budget.reserve(params.modelId, combinedPrompt, params.maxOutputTokens);
+  try {
+    const { modelName } = parseModelId(params.modelId);
+    const start = Date.now();
 
-  const { modelName } = parseModelId(params.modelId);
-  const start = Date.now();
-
-  const res = await withExponentialBackoff(() =>
-    runCodexCli({
-      modelName,
-      reasoningEffort: params.reasoningEffort,
-      codexPath: params.codexPath,
-      system: params.system,
-      prompt: params.prompt,
-      jsonSchema: params.jsonSchema,
-    }),
-  );
-  const durationMs = Date.now() - start;
-  const cost = params.budget.recordUsage(params.stage, params.modelId, res.inputTokens, res.outputTokens, durationMs);
-  return { text: res.text, cost };
+    const res = await withExponentialBackoff(() =>
+      runCodexCli({
+        modelName,
+        reasoningEffort: params.reasoningEffort,
+        codexPath: params.codexPath,
+        system: params.system,
+        prompt: params.prompt,
+        jsonSchema: params.jsonSchema,
+      }),
+    );
+    const durationMs = Date.now() - start;
+    const cost = reservation.settle(params.stage, params.modelId, res.inputTokens, res.outputTokens, durationMs);
+    return { text: res.text, cost };
+  } catch (err) {
+    reservation.release();
+    throw err;
+  }
 }
 
 export async function callStructuredLlm<T extends z.ZodTypeAny>(
