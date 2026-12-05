@@ -51,6 +51,37 @@ describe("distill-anything plugin bundle", () => {
     expect(existsSync(join(REPO_ROOT, "skills/distill-verify/SKILL.md"))).toBe(true);
   });
 
+  test("MCP stdio initialize handshake advertises the package.json version", async () => {
+    const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as { version: string };
+
+    const proc = Bun.spawn(["bun", join(REPO_ROOT, "bin", "mcp-server.ts")], {
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+    try {
+      proc.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })}\n`);
+      await proc.stdin.flush();
+
+      const reader = proc.stdout.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      while (!buffer.includes("\n")) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+      }
+
+      const response = JSON.parse(buffer.split("\n")[0] ?? "") as {
+        result?: { serverInfo?: { name?: string; version?: string } };
+      };
+      expect(response.result?.serverInfo?.name).toBe("distill-anything");
+      expect(response.result?.serverInfo?.version).toBe(pkg.version);
+    } finally {
+      proc.kill();
+    }
+  }, 20_000);
+
   test("MCP server exposes all distill tools and executes distill_dry_run + distill_verify_skill", async () => {
     const names = MCP_TOOLS.map((t) => t.name);
     expect(names).toEqual([
