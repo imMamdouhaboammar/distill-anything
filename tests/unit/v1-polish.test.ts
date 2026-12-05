@@ -139,6 +139,66 @@ describe("v1.0 polish sprint", () => {
         rmSync(repoDir, { recursive: true, force: true });
       }
     });
+
+    it("activates when every keyword candidate is rejected by size checks, selecting eligible Bucket A commits", () => {
+      const repoDir = mkdtempSync(join(tmpdir(), "distill-git-fallback-ineligible-"));
+      try {
+        runGit(["init", "-q"], repoDir);
+        runGit(["config", "user.email", "dev@example.com"], repoDir);
+        runGit(["config", "user.name", "Dev"], repoDir);
+
+        mkdirSync(join(repoDir, "src"), { recursive: true });
+        writeFileSync(join(repoDir, "src/core.ts"), "export const v = 0;\n");
+        runGit(["add", "."], repoDir);
+        runGit(["commit", "-q", "-m", "initial setup"], repoDir);
+
+        // Keyword commit: high-signal subject, but touches 16 files so the
+        // primary pass rejects it on size (>15 files) leaving 0 candidates.
+        for (let i = 0; i < 16; i += 1) {
+          writeFileSync(join(repoDir, `src/mod${i}.ts`), `export const m${i} = ${i};\n`);
+        }
+        runGit(["add", "."], repoDir);
+        runGit(["commit", "-q", "-m", "perf: optimize cache layer across modules"], repoDir);
+
+        // Keyword-free commit: 30 lines in a Bucket A file, fallback-eligible.
+        const lines30 = Array.from({ length: 30 }, (_, i) => `export const a${i} = ${i};`).join("\n") + "\n";
+        writeFileSync(join(repoDir, "src/core.ts"), lines30);
+        runGit(["add", "src/core.ts"], repoDir);
+        runGit(
+          [
+            "commit",
+            "-q",
+            "-m",
+            "update core handler",
+            "-m",
+            "Adjusts the main handler used during startup so the CLI entry point behaves consistently.",
+          ],
+          repoDir,
+        );
+
+        const warns: string[] = [];
+        const origWarn = console.warn;
+        console.warn = (...args: unknown[]) => warns.push(args.map(String).join(" "));
+        let selected: ReturnType<typeof mineHighSignalCommits> = [];
+        try {
+          selected = mineHighSignalCommits({
+            repoRoot: repoDir,
+            gitDepth: 50,
+            maxCommits: 15,
+            tokenBudget: 15_000,
+            coreFilePaths: new Set(["src/core.ts"]),
+          });
+        } finally {
+          console.warn = origWarn;
+        }
+
+        expect(selected.length).toBe(1);
+        expect(selected[0]?.subject).toBe("update core handler");
+        expect(warns.some((w) => w.includes("fallback selected 1/1 commits touching Bucket A files"))).toBe(true);
+      } finally {
+        rmSync(repoDir, { recursive: true, force: true });
+      }
+    });
   });
 
   describe("2. args.ts --min-novelty parsing & defaults", () => {

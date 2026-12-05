@@ -133,7 +133,7 @@ export function mineHighSignalCommits(params: {
   let fallbackPoolCount = 0;
   let commitLimit = params.maxCommits;
 
-  if (totalScanned > 0 && keywordMatches === 0) {
+  if (totalScanned > 0 && candidates.length === 0) {
     fallbackActive = true;
     commitLimit = Math.min(5, params.maxCommits);
 
@@ -205,8 +205,10 @@ export function mineHighSignalCommits(params: {
   }
 
   if (fallbackActive) {
+    const fallbackReason =
+      keywordMatches === 0 ? "0 keyword matches" : "0 eligible keyword candidates";
     console.warn(
-      `[git-miner] 0 keyword matches; fallback selected ${selected.length}/${fallbackPoolCount} commits touching Bucket A files`,
+      `[git-miner] ${fallbackReason}; fallback selected ${selected.length}/${fallbackPoolCount} commits touching Bucket A files`,
     );
   } else if (selected.length === 0 && totalScanned > 0) {
     console.warn(
