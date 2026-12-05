@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import type { CandidatePattern, EvidenceCitation } from "../../schemas/pattern";
 import type { DroppedPatternLog } from "../../schemas/report";
-import { isTestFilePath } from "../01-ingest";
+import { isDocumentationFilePath, isTestFilePath } from "../01-ingest";
 
 export interface GroundingResult {
   groundedPatterns: CandidatePattern[];
@@ -154,7 +154,9 @@ export function groundCandidatePatterns(
       }
     }
 
-    const hasSourceCitation = validCitations.some((c) => !isTestFilePath(c.filePath));
+    const hasSourceCitation = validCitations.some(
+      (c) => !isTestFilePath(c.filePath) && !isDocumentationFilePath(c.filePath),
+    );
     if (validCitations.length > 0 && (!requireSource || hasSourceCitation)) {
       groundedPatterns.push({
         ...pattern,
@@ -163,7 +165,7 @@ export function groundCandidatePatterns(
     } else {
       const reason =
         validCitations.length > 0 && requireSource && !hasSourceCitation
-          ? "All valid citations are test files; at least one primary source/implementation citation is required."
+          ? "No valid citation points to implementation source; at least one primary source/implementation citation is required (test and documentation files do not count)."
           : patternErrors.join("; ") || "No valid citations";
       dropped.push({
         patternId: pattern.id,

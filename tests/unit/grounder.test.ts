@@ -32,6 +32,15 @@ beforeAll(() => {
       "}",
     ].join("\n"),
   );
+  writeFileSync(
+    join(fixtureDir, "README.md"),
+    [
+      "# Ring Repo",
+      "",
+      "The ring buffer never allocates after construction and rejects pushes when full.",
+      "Callers must handle a false return from push by dropping or retrying later.",
+    ].join("\n"),
+  );
 });
 
 afterAll(() => {
@@ -121,6 +130,64 @@ describe("groundCandidatePatterns", () => {
     expect(res.groundedPatterns).toHaveLength(0);
     expect(res.groundingFailures).toBe(1);
     expect(res.dropped[0]?.stage).toBe("grounder");
+  });
+});
+
+function makeReadmePattern(): CandidatePattern {
+  return makePattern({
+    id: "readme-only-pattern",
+    citations: [
+      {
+        filePath: "README.md",
+        startLine: 3,
+        endLine: 4,
+        verbatimSnippet: [
+          "The ring buffer never allocates after construction and rejects pushes when full.",
+          "Callers must handle a false return from push by dropping or retrying later.",
+        ].join("\n"),
+      },
+    ],
+  });
+}
+
+describe("groundCandidatePatterns requireSourceCitation", () => {
+  it("rejects a README-only candidate when a source citation is required", () => {
+    const res = groundCandidatePatterns([makeReadmePattern()], fixtureDir, {
+      requireSourceCitation: true,
+    });
+    expect(res.groundedPatterns).toHaveLength(0);
+    expect(res.groundingFailures).toBe(1);
+    expect(res.dropped[0]?.stage).toBe("grounder");
+    expect(res.dropped[0]?.reason).toContain("implementation");
+  });
+
+  it("accepts a real source citation when a source citation is required", () => {
+    const res = groundCandidatePatterns([makePattern({})], fixtureDir, {
+      requireSourceCitation: true,
+    });
+    expect(res.groundedPatterns).toHaveLength(1);
+    expect(res.groundingFailures).toBe(0);
+  });
+
+  it("accepts a candidate mixing docs and source citations when a source citation is required", () => {
+    const mixed = makePattern({
+      id: "mixed-citations",
+      citations: [
+        ...makeReadmePattern().citations,
+        ...makePattern({}).citations,
+      ],
+    });
+    const res = groundCandidatePatterns([mixed], fixtureDir, {
+      requireSourceCitation: true,
+    });
+    expect(res.groundedPatterns).toHaveLength(1);
+    expect(res.groundingFailures).toBe(0);
+  });
+
+  it("still accepts documentation-only citations in docs-only mode", () => {
+    const res = groundCandidatePatterns([makeReadmePattern()], fixtureDir);
+    expect(res.groundedPatterns).toHaveLength(1);
+    expect(res.groundingFailures).toBe(0);
   });
 });
 
