@@ -354,6 +354,8 @@ export async function applyIncrementalDecisions(params: {
         codexPath: params.codexPath,
         budget: params.budget,
         minNovelty: params.minNovelty,
+        // Candidates here have just passed the disk grounder above.
+        groundingVerified: true,
       });
       verifiedAdditions = novelty.kept;
     }

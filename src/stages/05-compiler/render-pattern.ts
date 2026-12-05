@@ -61,7 +61,7 @@ function formatPatternMarkdown(
     "## Repository Pattern",
     pattern.repoApproach,
     "",
-    "## Verified Source Evidence",
+    vp.groundingVerified ? "## Verified Source Evidence" : "## Unverified Source Evidence",
   ];
 
   for (const c of pattern.citations) {

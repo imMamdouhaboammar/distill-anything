@@ -597,6 +597,7 @@ async function runNoveltyFilter(params: {
     codexPath: params.exec.codexPath,
     budget: params.budget,
     minNovelty: params.options.minNovelty,
+    groundingVerified: params.groundingMode === "verified_disk",
   });
   return {
     kept: novelty.kept,
