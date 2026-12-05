@@ -10,6 +10,7 @@ import { CandidatePatternSchema, type CandidatePattern } from "../../schemas/pat
 import type { VerifiedPattern } from "../../schemas/novelty";
 import type { RepoProfile } from "../../schemas/repo-profile";
 import { DistillReportSchema, type DistillReport, type UpdateHistoryEntry } from "../../schemas/report";
+import { isRemoteSource } from "../01-ingest";
 import { groundCandidatePatterns } from "../03-miner/grounder";
 import { runNoveltyGate } from "../04-novelty/judge";
 import { renderPatternFile } from "../05-compiler/render-pattern";
@@ -416,6 +417,21 @@ export async function applyIncrementalDecisions(params: {
   return { promoted, added, deprecated, report: updatedReport };
 }
 
+/** Canonical repository identity: remote URLs lose trailing slashes and a `.git` suffix; local paths resolve absolute. */
+export function normalizeSourceIdentity(source: string): string {
+  const trimmed = source.trim();
+  if (isRemoteSource(trimmed)) {
+    return trimmed.replace(/\/+$/, "").replace(/\.git$/, "");
+  }
+  return resolve(trimmed);
+}
+
+/** Normalized analysis scope: POSIX separators, no leading `./` or trailing slash; empty means the repo root. */
+export function normalizeSubpathScope(subpath: string): string {
+  const norm = subpath.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "");
+  return norm === "" ? "." : norm;
+}
+
 export type IncrementalRunOutcome =
   | { status: "fallback_to_full"; reason: string }
   | { status: "up_to_date"; headSha: string }
@@ -428,6 +444,8 @@ export async function runIncrementalUpdate(params: {
   outDir: string;
   skillSlug: string;
   headSha: string | null;
+  source: string;
+  subpath: string;
   modelId: string;
   judgeModelId: string;
   reasoningEffort?: ReasoningEffort | undefined;
@@ -450,6 +468,23 @@ export async function runIncrementalUpdate(params: {
   }
 
   const priorReport = parsed.data;
+
+  // A baseline may only be reused for the same repository identity and analysis
+  // scope; a slug/SHA match across different scopes would silently serve a
+  // skill distilled from the wrong package.
+  const priorSource = normalizeSourceIdentity(priorReport.profile.source);
+  const currentSource = normalizeSourceIdentity(params.source);
+  const priorScope = normalizeSubpathScope(priorReport.profile.subpath);
+  const currentScope = normalizeSubpathScope(params.subpath);
+  if (priorSource !== currentSource || priorScope !== currentScope) {
+    return {
+      status: "fallback_to_full",
+      reason:
+        `Existing report baseline identity mismatch: report covers source "${priorReport.profile.source}" ` +
+        `at subpath "${priorScope}", but the current run targets source "${params.source}" at subpath "${currentScope}"`,
+    };
+  }
+
   const fromSha = priorReport.profile.commitSha!;
   const toSha = params.headSha;
   if (!toSha) {

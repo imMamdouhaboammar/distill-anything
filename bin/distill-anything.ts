@@ -520,6 +520,8 @@ async function runRepoIncrementalUpdate(
     outDir: options.out,
     skillSlug: ingest.profile.skillSlug,
     headSha: ingest.profile.commitSha,
+    source: ingest.profile.source,
+    subpath: ingest.profile.subpath,
     modelId: exec.effectiveModel,
     judgeModelId: exec.effectiveJudgeModel,
     reasoningEffort: exec.effectiveReasoning,
