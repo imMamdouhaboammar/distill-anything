@@ -15,7 +15,7 @@ import { buildSignalBundle } from "../src/stages/02-signals/bundler";
 import { GroundingFailureError, minePatterns, type MiningResult } from "../src/stages/03-miner/extract";
 import { extractPatternsFromFindings } from "../src/stages/03-miner/from-findings";
 import { runNoveltyGate } from "../src/stages/04-novelty/judge";
-import { renderPatternFile } from "../src/stages/05-compiler/render-pattern";
+import { writePatternFiles } from "../src/stages/05-compiler/write-patterns";
 import { renderSkillIndex } from "../src/stages/05-compiler/render-skill";
 import { MergeInputError, mergeSkills } from "../src/stages/06-merge/synthesize";
 import { formatOrgScanTable, scanOrganization } from "../src/stages/org-scan/scanner";
@@ -736,20 +736,21 @@ function compileAndWriteSkill(params: {
   dropped: DroppedPatternLog[];
   budget: BudgetLedger;
 }): DistillReport {
-  const patternsDir = join(params.outSkillDir, "references/patterns");
-  mkdirSync(patternsDir, { recursive: true });
-  params.kept.forEach((vp, idx) => {
-    const filename = `${String(idx + 1).padStart(2, "0")}-${vp.pattern.id}.md`;
-    const { markdown } = renderPatternFile(vp, params.profile.primaryLanguage);
-    writeFileSync(join(patternsDir, filename), markdown);
-  });
-
+  // Render the index before touching disk so a render failure preserves the
+  // previous valid output; writePatternFiles likewise renders before writing.
   const { markdown: skillMd, tokenCount: skillIndexTokens } = renderSkillIndex({
     profile: params.profile,
     operatingConstraints: params.mined.operatingConstraints,
     patterns: params.kept,
     unverified: params.options.skipNovelty,
     groundingMode: params.groundingMode,
+  });
+
+  const patternsDir = join(params.outSkillDir, "references/patterns");
+  writePatternFiles({
+    patternsDir,
+    patterns: params.kept,
+    primaryLanguage: params.profile.primaryLanguage,
   });
   writeFileSync(join(params.outSkillDir, "SKILL.md"), skillMd);
 
