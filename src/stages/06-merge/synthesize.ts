@@ -17,7 +17,7 @@ import {
   type SnippetRef,
 } from "../../schemas/merge";
 import { DistillReportSchema, type DistillReport, type DroppedPatternLog } from "../../schemas/report";
-import { PatternCategorySchema, MaturityTagSchema } from "../../schemas/pattern";
+import { PatternCategorySchema, MaturityTagSchema, findDuplicatePatternIds } from "../../schemas/pattern";
 
 const SKILL_INDEX_HARD_CAP = 1200;
 const PATTERN_HARD_CAP = 900;
@@ -247,6 +247,25 @@ export function loadDistilledSkills(inputs: string[]): LoadedSkill[] {
     const patterns = patternFiles.map((f) =>
       parsePatternMarkdown(readFileSync(join(patternsDir, f), "utf8"), report, f, rulesByTitle),
     );
+
+    const duplicateIds = findDuplicatePatternIds(patterns.map((p) => p.patternId));
+    if (duplicateIds.length > 0) {
+      const firstFileById = new Map<string, string>();
+      const collisions: string[] = [];
+      patterns.forEach((p, i) => {
+        if (!duplicateIds.includes(p.patternId)) return;
+        const first = firstFileById.get(p.patternId);
+        if (first) {
+          collisions.push(`"${p.patternId}" in files "${first}" and "${patternFiles[i]}"`);
+        } else {
+          firstFileById.set(p.patternId, patternFiles[i] ?? "");
+        }
+      });
+      throw new MergeInputError(
+        `Skill "${report.profile.skillSlug}" in "${dir}" contains duplicate pattern ID(s): ${collisions.join("; ")}. ` +
+          "Pattern IDs must be unique within a skill.",
+      );
+    }
 
     loaded.push({ skillDir: dir, report, patterns });
   }
@@ -498,6 +517,24 @@ export function compileMergedPlaybook(params: {
   skillMd: string;
   skillIndexTokens: number;
 } {
+  const duplicatePlanIds = findDuplicatePatternIds(params.synthesis.mergedPatterns.map((p) => p.id));
+  if (duplicatePlanIds.length > 0) {
+    throw new MergeInputError(
+      `Duplicate pattern ID(s) in merged synthesis output: ${duplicatePlanIds.map((d) => `"${d}"`).join(", ")}. ` +
+        "Pattern IDs must be unique within a skill.",
+    );
+  }
+  for (const skill of params.loadedSkills) {
+    const duplicateLoadedIds = findDuplicatePatternIds(skill.patterns.map((p) => p.patternId));
+    if (duplicateLoadedIds.length > 0) {
+      throw new MergeInputError(
+        `Duplicate pattern ID(s) in loaded skill "${skill.report.profile.skillSlug}": ${duplicateLoadedIds
+          .map((d) => `"${d}"`)
+          .join(", ")}. Pattern IDs must be unique within a skill.`,
+      );
+    }
+  }
+
   const effectiveMax = Math.min(Math.max(1, params.maxPatterns), 15);
   const patternIndex = new Map<string, LoadedSkillPattern>();
   for (const skill of params.loadedSkills) {

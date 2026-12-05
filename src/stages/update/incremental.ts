@@ -6,7 +6,7 @@ import type { ReasoningEffort } from "../../core/config";
 import { callStructuredLlm } from "../../core/llm";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { countTokens, formatNumberedLines, truncateToTokens } from "../../core/tokens";
-import { CandidatePatternSchema, type CandidatePattern } from "../../schemas/pattern";
+import { CandidatePatternSchema, assertUniquePatternIds, type CandidatePattern } from "../../schemas/pattern";
 import type { VerifiedPattern } from "../../schemas/novelty";
 import type { RepoProfile } from "../../schemas/repo-profile";
 import { DistillReportSchema, type DistillReport, type UpdateHistoryEntry } from "../../schemas/report";
@@ -286,6 +286,57 @@ export async function applyIncrementalDecisions(params: {
   const existing = loadExistingPatterns(patternsDir);
   const promoMap = new Map(params.decisions.promotions.map((p) => [p.patternId, p]));
   const depMap = new Map(params.decisions.deprecations.map((d) => [d.patternId, d]));
+
+  // Pattern IDs key every decision below; reject duplicates and collisions
+  // before any file is mutated so an ambiguous update changes nothing.
+  const existingFileById = new Map<string, string>();
+  for (const rec of existing) {
+    const first = existingFileById.get(rec.patternId);
+    if (first) {
+      throw new Error(
+        `Duplicate pattern ID "${rec.patternId}" in existing skill at "${params.outSkillDir}": ` +
+          `files "${first}" and "${rec.filename}". Pattern IDs must be unique within a skill.`,
+      );
+    }
+    existingFileById.set(rec.patternId, rec.filename);
+  }
+  assertUniquePatternIds(
+    params.decisions.promotions.map((p) => p.patternId),
+    "incremental promotions",
+  );
+  assertUniquePatternIds(
+    params.decisions.deprecations.map((d) => d.patternId),
+    "incremental deprecations",
+  );
+  assertUniquePatternIds(
+    params.decisions.additions.map((p) => p.id),
+    "incremental additions",
+  );
+  for (const dep of params.decisions.deprecations) {
+    if (promoMap.has(dep.patternId)) {
+      throw new Error(
+        `Pattern ID "${dep.patternId}" is targeted by both a promotion and a deprecation decision.`,
+      );
+    }
+  }
+  const survivingIds = new Set(
+    existing.filter((rec) => !depMap.has(rec.patternId)).map((rec) => rec.patternId),
+  );
+  const newCandidateIds = new Set<string>();
+  for (const cand of [
+    ...params.decisions.additions,
+    ...params.decisions.deprecations.flatMap((d) =>
+      d.replacementPattern ? [d.replacementPattern] : [],
+    ),
+  ]) {
+    if (survivingIds.has(cand.id) || newCandidateIds.has(cand.id)) {
+      throw new Error(
+        `Duplicate pattern ID "${cand.id}" in incremental update for "${params.outSkillDir}": ` +
+          "a new pattern collides with an existing or another new pattern ID.",
+      );
+    }
+    newCandidateIds.add(cand.id);
+  }
 
   let promoted = 0;
   let deprecated = 0;
