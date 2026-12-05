@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { groundCandidatePatterns } from "../../src/stages/03-miner/grounder";
@@ -32,6 +32,8 @@ beforeAll(() => {
       "}",
     ].join("\n"),
   );
+  mkdirSync(join(fixtureDir, "subdir"));
+  writeFileSync(join(fixtureDir, "unreadable.ts"), "export const secret = 1;\n");
 });
 
 afterAll(() => {
@@ -121,6 +123,83 @@ describe("groundCandidatePatterns", () => {
     expect(res.groundedPatterns).toHaveLength(0);
     expect(res.groundingFailures).toBe(1);
     expect(res.dropped[0]?.stage).toBe("grounder");
+  });
+
+  it("fails citations pointing at a directory instead of throwing", () => {
+    const dirCite = makePattern({
+      id: "dir-cite",
+      citations: [
+        {
+          filePath: "subdir",
+          startLine: 1,
+          endLine: 2,
+          verbatimSnippet: "some snippet the model hallucinated",
+        },
+      ],
+    });
+    const res = groundCandidatePatterns([dirCite], fixtureDir);
+    expect(res.groundedPatterns).toHaveLength(0);
+    expect(res.groundingFailures).toBe(1);
+    expect(res.dropped[0]?.stage).toBe("grounder");
+    expect(res.dropped[0]?.reason).toContain("Not a regular file");
+  });
+
+  it("keeps valid citations when a sibling citation targets a directory", () => {
+    const mixed = makePattern({
+      id: "mixed-cite",
+      citations: [
+        {
+          filePath: "subdir",
+          startLine: 1,
+          endLine: 2,
+          verbatimSnippet: "some snippet the model hallucinated",
+        },
+        {
+          filePath: "ring.ts",
+          startLine: 8,
+          endLine: 14,
+          verbatimSnippet: [
+            "  push(item: T): boolean {",
+            "    const next = (this.tail + 1) % this.cap;",
+            "    if (next === this.head) return false;",
+            "    this.buf[this.tail] = item;",
+            "    this.tail = next;",
+            "    return true;",
+            "  }",
+          ].join("\n"),
+        },
+      ],
+    });
+    const res = groundCandidatePatterns([mixed], fixtureDir);
+    expect(res.groundedPatterns).toHaveLength(1);
+    expect(res.groundingFailures).toBe(0);
+    expect(res.groundedPatterns[0]?.citations).toHaveLength(1);
+    expect(res.groundedPatterns[0]?.citations[0]?.filePath).toBe("ring.ts");
+  });
+
+  it("fails unreadable-file citations without aborting other patterns", () => {
+    const unreadablePath = join(fixtureDir, "unreadable.ts");
+    chmodSync(unreadablePath, 0o000);
+    try {
+      const unreadable = makePattern({
+        id: "unreadable-cite",
+        citations: [
+          {
+            filePath: "unreadable.ts",
+            startLine: 1,
+            endLine: 1,
+            verbatimSnippet: "export const secret = 2;",
+          },
+        ],
+      });
+      const res = groundCandidatePatterns([unreadable, makePattern({})], fixtureDir);
+      expect(res.groundedPatterns).toHaveLength(1);
+      expect(res.groundedPatterns[0]?.id).toBe("bounded-ring-buffer");
+      expect(res.groundingFailures).toBe(1);
+      expect(res.dropped[0]?.patternId).toBe("unreadable-cite");
+    } finally {
+      chmodSync(unreadablePath, 0o644);
+    }
   });
 });
 

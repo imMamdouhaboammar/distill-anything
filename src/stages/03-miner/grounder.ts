@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import type { CandidatePattern, EvidenceCitation } from "../../schemas/pattern";
 import type { DroppedPatternLog } from "../../schemas/report";
@@ -61,7 +61,22 @@ function verifyCitation(
     return { ok: false, reason: `File not found: ${citation.filePath}` };
   }
 
-  const fileLines = normalizeLines(readFileSync(targetPath, "utf8"));
+  // Existence is not readability: a directory or unreadable target must become
+  // a failed citation here instead of throwing and aborting the whole pass.
+  let rawText: string;
+  try {
+    if (!statSync(targetPath).isFile()) {
+      return { ok: false, reason: `Not a regular file: ${citation.filePath}` };
+    }
+    rawText = readFileSync(targetPath, "utf8");
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `Unreadable file: ${citation.filePath} (${err instanceof Error ? err.message : String(err)})`,
+    };
+  }
+
+  const fileLines = normalizeLines(rawText);
   const snippetNorm = normalizeLines(citation.verbatimSnippet).join("\n");
   const hasExplicitRange =
     citation.startLine !== undefined &&
