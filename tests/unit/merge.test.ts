@@ -288,4 +288,161 @@ describe("Phase 2: Cross-Repo Skill Synthesis (distill-anything merge)", () => {
       rmSync(parent, { recursive: true, force: true });
     }
   });
+
+  test("fails instead of returning an empty playbook when every plan has unresolvable snippetRefs", () => {
+    const parent = mkdtempSync(join(tmpdir(), "distill-merge-ghost-"));
+    try {
+      createFixtureSkill(parent, "skill-a", "repo-a", "aaaa1111", [
+        {
+          id: "ring-buffer",
+          title: "Lock-Free Ring Buffer",
+          category: "concurrency",
+          filePath: "src/ring.rs",
+          snippet: "pub fn push_atomic(&self, v: u64) -> bool { true }",
+        },
+      ]);
+      createFixtureSkill(parent, "skill-b", "repo-b", "bbbb2222", [
+        {
+          id: "sharded-map",
+          title: "Sharded Concurrent Map",
+          category: "concurrency",
+          filePath: "src/shard.rs",
+          snippet: "pub fn shard_idx(key: u64) -> usize { (key as usize) & 63 }",
+        },
+      ]);
+      const loadedSkills = loadDistilledSkills([parent]);
+
+      const planBase = {
+        category: "concurrency" as const,
+        maturityTag: "production_proven" as const,
+        noveltyScore: 5,
+        transferabilityScore: 5,
+        consensusCount: 2,
+        problemStatement: "High-contention shared state stalls worker threads.",
+        naiveApproach: "Single global Mutex.",
+        repoApproach: "Lock-free ring buffer.",
+        transferableRule: "Use lock-free ring buffers for FIFO streams.",
+        tradeOffs: ["Fixed capacity."],
+        whenToApply: ["Multi-core worker pipelines."],
+        antiTriggers: ["Single-threaded event loops."],
+      };
+
+      const synthesis: MergeSynthesisOutput = {
+        operatingConstraints: ["High-throughput systems"],
+        mergedPatterns: [
+          {
+            ...planBase,
+            id: "ghost-plan-a",
+            title: "Ghost Plan A",
+            snippetRefs: [{ sourceSkillId: "skill-a", patternId: "does-not-exist", citationIndex: 0 }],
+          },
+          {
+            ...planBase,
+            id: "ghost-plan-b",
+            title: "Ghost Plan B",
+            snippetRefs: [{ sourceSkillId: "ghost-skill", patternId: "ring-buffer", citationIndex: 0 }],
+          },
+        ],
+      };
+
+      let caught: unknown;
+      try {
+        compileMergedPlaybook({
+          loadedSkills,
+          synthesis,
+          outputSlug: "unified-ghost",
+          maxPatterns: 10,
+        });
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(Error);
+      const failure = caught as Error & { droppedPatterns?: Array<{ patternId: string; reason: string }> };
+      expect(failure.name).toBe("MergeNoGroundedPatternsError");
+      expect(failure.message).toContain("zero grounded patterns");
+      // Dropped evidence references are reported explicitly, not silently swallowed.
+      expect(failure.message).toContain("ghost-plan-a");
+      expect(failure.message).toContain("ghost-plan-b");
+      expect(failure.message).toContain("No valid disk-grounded snippetRefs resolved.");
+      expect(failure.droppedPatterns?.map((d) => d.patternId)).toEqual(
+        expect.arrayContaining(["ghost-plan-a", "ghost-plan-b"]),
+      );
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("keeps valid grounded patterns and logs explicit drop reasons for unresolvable plans", () => {
+    const parent = mkdtempSync(join(tmpdir(), "distill-merge-mixed-"));
+    try {
+      createFixtureSkill(parent, "skill-a", "repo-a", "aaaa1111", [
+        {
+          id: "ring-buffer",
+          title: "Lock-Free Ring Buffer",
+          category: "concurrency",
+          filePath: "src/ring.rs",
+          snippet: "pub fn push_atomic(&self, v: u64) -> bool { true }",
+        },
+      ]);
+      createFixtureSkill(parent, "skill-b", "repo-b", "bbbb2222", [
+        {
+          id: "sharded-map",
+          title: "Sharded Concurrent Map",
+          category: "concurrency",
+          filePath: "src/shard.rs",
+          snippet: "pub fn shard_idx(key: u64) -> usize { (key as usize) & 63 }",
+        },
+      ]);
+      const loadedSkills = loadDistilledSkills([parent]);
+
+      const planBase = {
+        category: "concurrency" as const,
+        maturityTag: "production_proven" as const,
+        noveltyScore: 5,
+        transferabilityScore: 5,
+        consensusCount: 2,
+        problemStatement: "High-contention shared state stalls worker threads.",
+        naiveApproach: "Single global Mutex.",
+        repoApproach: "Lock-free ring buffer.",
+        transferableRule: "Use lock-free ring buffers for FIFO streams.",
+        tradeOffs: ["Fixed capacity."],
+        whenToApply: ["Multi-core worker pipelines."],
+        antiTriggers: ["Single-threaded event loops."],
+      };
+
+      const synthesis: MergeSynthesisOutput = {
+        operatingConstraints: ["High-throughput systems"],
+        mergedPatterns: [
+          {
+            ...planBase,
+            id: "grounded-plan",
+            title: "Grounded Plan",
+            snippetRefs: [{ sourceSkillId: "skill-a", patternId: "ring-buffer", citationIndex: 0 }],
+          },
+          {
+            ...planBase,
+            id: "ghost-plan",
+            title: "Ghost Plan",
+            snippetRefs: [{ sourceSkillId: "skill-b", patternId: "does-not-exist", citationIndex: 0 }],
+          },
+        ],
+      };
+
+      const compiled = compileMergedPlaybook({
+        loadedSkills,
+        synthesis,
+        outputSlug: "unified-mixed",
+        maxPatterns: 10,
+      });
+
+      expect(compiled.compiledPatterns.length).toBe(1);
+      expect(compiled.compiledPatterns[0]?.plan.id).toBe("grounded-plan");
+      const ghostDrop = compiled.droppedPatterns.find((d) => d.patternId === "ghost-plan");
+      expect(ghostDrop).toBeDefined();
+      expect(ghostDrop?.reason).toContain("No valid disk-grounded snippetRefs resolved.");
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
 });

@@ -29,6 +29,19 @@ export class MergeInputError extends Error {
   }
 }
 
+export class MergeNoGroundedPatternsError extends Error {
+  readonly droppedPatterns: DroppedPatternLog[];
+
+  constructor(droppedPatterns: DroppedPatternLog[]) {
+    const summary = droppedPatterns.map((d) => `${d.patternId} (${d.reason})`).join("; ");
+    super(
+      `Merge produced zero grounded patterns: every candidate plan was dropped. Dropped: ${summary || "none recorded"}.`,
+    );
+    this.name = "MergeNoGroundedPatternsError";
+    this.droppedPatterns = droppedPatterns;
+  }
+}
+
 function isSkillDir(dir: string): boolean {
   return (
     existsSync(join(dir, "distill-report.json")) &&
@@ -574,6 +587,12 @@ export function compileMergedPlaybook(params: {
       markdown,
       tokenCount,
     });
+  }
+
+  // A merge that grounds nothing is a failure, not an empty skill: mirror the
+  // distill mode zero-pattern contract instead of returning an empty playbook.
+  if (compiledPatterns.length === 0) {
+    throw new MergeNoGroundedPatternsError(droppedPatterns);
   }
 
   let skillMd = buildMergedSkillMd({

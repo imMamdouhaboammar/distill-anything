@@ -17,7 +17,11 @@ import { extractPatternsFromFindings } from "../src/stages/03-miner/from-finding
 import { runNoveltyGate } from "../src/stages/04-novelty/judge";
 import { renderPatternFile } from "../src/stages/05-compiler/render-pattern";
 import { renderSkillIndex } from "../src/stages/05-compiler/render-skill";
-import { MergeInputError, mergeSkills } from "../src/stages/06-merge/synthesize";
+import {
+  MergeInputError,
+  MergeNoGroundedPatternsError,
+  mergeSkills,
+} from "../src/stages/06-merge/synthesize";
 import { formatOrgScanTable, scanOrganization } from "../src/stages/org-scan/scanner";
 import {
   DEFAULT_AWESOME_REPO,
@@ -496,6 +500,12 @@ async function handleMergeMode(
     if (err instanceof MergeInputError) {
       reporter.error(err.message);
       return 2;
+    }
+    if (err instanceof MergeNoGroundedPatternsError) {
+      // Same exit code as the distill mode zero-pattern failure: the throw
+      // happens inside mergeSkills, before any artifact is written or published.
+      reporter.error(err.message);
+      return 4;
     }
     if (err instanceof BudgetExceededError) {
       reporter.error(err.message);
