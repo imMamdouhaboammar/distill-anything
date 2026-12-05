@@ -258,6 +258,45 @@ function loadExistingPatterns(patternsDir: string): ExistingPatternRecord[] {
 }
 
 /**
+ * Rejects model decisions that target unknown patterns, repeat a target, or
+ * both promote and deprecate the same pattern. Runs before any file mutation
+ * so an invalid decision set leaves files and the stored baseline untouched.
+ */
+function validateIncrementalDecisions(
+  decisions: IncrementalUpdateOutput,
+  existing: ExistingPatternRecord[],
+): void {
+  const existingIds = new Set(existing.map((rec) => rec.patternId));
+  const problems: string[] = [];
+
+  const checkTargets = (kind: "promotion" | "deprecation", targets: Array<{ patternId: string }>): void => {
+    const seen = new Set<string>();
+    for (const { patternId } of targets) {
+      if (seen.has(patternId)) {
+        problems.push(`duplicate ${kind} decision for pattern "${patternId}"`);
+      }
+      seen.add(patternId);
+      if (!existingIds.has(patternId)) {
+        problems.push(`${kind} targets unknown pattern "${patternId}"`);
+      }
+    }
+  };
+  checkTargets("promotion", decisions.promotions);
+  checkTargets("deprecation", decisions.deprecations);
+
+  const promotionIds = new Set(decisions.promotions.map((p) => p.patternId));
+  for (const { patternId } of decisions.deprecations) {
+    if (promotionIds.has(patternId)) {
+      problems.push(`pattern "${patternId}" is both promoted and deprecated`);
+    }
+  }
+
+  if (problems.length > 0) {
+    throw new Error(`Invalid incremental update decisions; no changes were applied: ${problems.join("; ")}`);
+  }
+}
+
+/**
  * Applies incremental update decisions (promote, deprecate, add, unchanged) to
  * an existing skill directory, enforcing grounding and Novelty Gate on new additions.
  */
@@ -281,9 +320,11 @@ export async function applyIncrementalDecisions(params: {
   report: DistillReport;
 }> {
   const patternsDir = join(params.outSkillDir, "references", "patterns");
-  mkdirSync(patternsDir, { recursive: true });
 
   const existing = loadExistingPatterns(patternsDir);
+  validateIncrementalDecisions(params.decisions, existing);
+  mkdirSync(patternsDir, { recursive: true });
+
   const promoMap = new Map(params.decisions.promotions.map((p) => [p.patternId, p]));
   const depMap = new Map(params.decisions.deprecations.map((d) => [d.patternId, d]));
 

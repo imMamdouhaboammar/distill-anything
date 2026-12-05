@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BudgetLedger } from "../../src/core/budget";
@@ -9,6 +9,7 @@ import {
   applyIncrementalDecisions,
   computeGitDelta,
   runIncrementalUpdate,
+  type IncrementalUpdateOutput,
 } from "../../src/stages/update/incremental";
 import type { DistillReport } from "../../src/schemas/report";
 
@@ -311,5 +312,123 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
     } finally {
       rmSync(base, { recursive: true, force: true });
     }
+  });
+});
+
+describe("incremental decision validation (issue #80)", () => {
+  function snapshotSkillDir(skillDir: string): Map<string, string> {
+    const snap = new Map<string, string>();
+    snap.set("SKILL.md", readFileSync(join(skillDir, "SKILL.md"), "utf8"));
+    snap.set("distill-report.json", readFileSync(join(skillDir, "distill-report.json"), "utf8"));
+    const patternsDir = join(skillDir, "references", "patterns");
+    for (const name of readdirSync(patternsDir).sort()) {
+      snap.set(`references/patterns/${name}`, readFileSync(join(patternsDir, name), "utf8"));
+    }
+    return snap;
+  }
+
+  function expectSkillDirUnchanged(skillDir: string, snap: Map<string, string>): void {
+    const patternsDir = join(skillDir, "references", "patterns");
+    const expectedPatternFiles = [...snap.keys()]
+      .filter((k) => k.startsWith("references/patterns/"))
+      .map((k) => k.slice("references/patterns/".length));
+    expect(readdirSync(patternsDir).sort()).toEqual(expectedPatternFiles);
+    for (const [rel, content] of snap) {
+      expect(readFileSync(join(skillDir, rel), "utf8")).toBe(content);
+    }
+    const report = JSON.parse(readFileSync(join(skillDir, "distill-report.json"), "utf8")) as DistillReport;
+    expect(report.profile.commitSha).toBe("aaaa1111");
+    expect(report.updateHistory ?? []).toEqual([]);
+  }
+
+  async function expectRejected(decisions: IncrementalUpdateOutput, messagePattern: RegExp): Promise<void> {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-invalid-"));
+    try {
+      const outDir = join(base, "out");
+      const skillDir = join(outDir, "my-skill");
+      const report = setupSkillOutput(outDir, "my-skill", "aaaa1111");
+      const snap = snapshotSkillDir(skillDir);
+      const budget = new BudgetLedger(1.0);
+
+      await expect(
+        applyIncrementalDecisions({
+          outSkillDir: skillDir,
+          report,
+          fromSha: "aaaa1111",
+          toSha: "bbbb2222",
+          analysisRoot: base,
+          decisions,
+          judgeModelId: "codex:default",
+          budget,
+          minNovelty: 4,
+          skipNovelty: true,
+        }),
+      ).rejects.toThrow(messagePattern);
+
+      expectSkillDirUnchanged(skillDir, snap);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  }
+
+  test("rejects a promotion targeting an unknown pattern id", async () => {
+    await expectRejected(
+      {
+        promotions: [{ patternId: "missing", reason: "Model hallucinated this id." }],
+        deprecations: [],
+        additions: [],
+      },
+      /unknown pattern "missing"/,
+    );
+  });
+
+  test("rejects a deprecation targeting an unknown pattern id", async () => {
+    await expectRejected(
+      {
+        promotions: [],
+        deprecations: [{ patternId: "missing", reason: "Model hallucinated this id." }],
+        additions: [],
+      },
+      /unknown pattern "missing"/,
+    );
+  });
+
+  test("rejects duplicated promotion decisions for the same pattern", async () => {
+    await expectRejected(
+      {
+        promotions: [
+          { patternId: "experimental-cache", reason: "First decision." },
+          { patternId: "experimental-cache", reason: "Duplicate decision." },
+        ],
+        deprecations: [],
+        additions: [],
+      },
+      /duplicate promotion decision for pattern "experimental-cache"/,
+    );
+  });
+
+  test("rejects duplicated deprecation decisions for the same pattern", async () => {
+    await expectRejected(
+      {
+        promotions: [],
+        deprecations: [
+          { patternId: "legacy-helper", reason: "First decision." },
+          { patternId: "legacy-helper", reason: "Duplicate decision." },
+        ],
+        additions: [],
+      },
+      /duplicate deprecation decision for pattern "legacy-helper"/,
+    );
+  });
+
+  test("rejects a pattern that is both promoted and deprecated", async () => {
+    await expectRejected(
+      {
+        promotions: [{ patternId: "experimental-cache", reason: "Promote it." }],
+        deprecations: [{ patternId: "experimental-cache", reason: "Deprecate it." }],
+        additions: [],
+      },
+      /both promoted and deprecated/,
+    );
   });
 });
