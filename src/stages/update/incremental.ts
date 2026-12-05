@@ -4,6 +4,7 @@ import { z } from "zod";
 import type { BudgetLedger } from "../../core/budget";
 import type { ReasoningEffort } from "../../core/config";
 import { callStructuredLlm } from "../../core/llm";
+import { extractMarkdownSection } from "../../core/markdown";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { countTokens, formatNumberedLines, truncateToTokens } from "../../core/tokens";
 import { CandidatePatternSchema, type CandidatePattern } from "../../schemas/pattern";
@@ -207,10 +208,7 @@ function loadExistingPatterns(patternsDir: string): ExistingPatternRecord[] {
       citations.push(cit);
     }
 
-    const section = (h: string) => {
-      const esc = h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      return rawMarkdown.match(new RegExp(`^## ${esc}\\s*\\n([\\s\\S]*?)(?=^## |\\Z)`, "m"))?.[1]?.trim() ?? "";
-    };
+    const section = (h: string) => extractMarkdownSection(rawMarkdown, h);
     const bullets = (s: string) =>
       s.split("\n").map((l) => l.trim()).filter((l) => /^[*|-]\s+/.test(l)).map((l) => l.replace(/^[*|-]\s+/, "").trim());
 

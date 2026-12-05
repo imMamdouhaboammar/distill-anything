@@ -312,4 +312,63 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       rmSync(base, { recursive: true, force: true });
     }
   });
+
+  test("preserves original anti-triggers when re-rendering promoted patterns", async () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-antitrigger-"));
+    try {
+      const repoDir = join(base, "repo");
+      const outDir = join(base, "out");
+      mkdirSync(join(repoDir, "src"), { recursive: true });
+      writeFileSync(join(repoDir, "src/cache.ts"), "export const x = 1;\n");
+
+      const report = setupSkillOutput(outDir, "my-skill", "aaaa1111");
+
+      // Strip the trailing newline from the second pattern file: the final
+      // anti-trigger section must survive with or without it.
+      const legacyPath = join(outDir, "my-skill/references/patterns/02-legacy-helper.md");
+      writeFileSync(legacyPath, readFileSync(legacyPath, "utf8").replace(/\n$/, ""));
+
+      const budget = new BudgetLedger(1.0);
+      const applied = await applyIncrementalDecisions({
+        outSkillDir: join(outDir, "my-skill"),
+        report,
+        fromSha: "aaaa1111",
+        toSha: "bbbb2222",
+        analysisRoot: repoDir,
+        decisions: {
+          promotions: [
+            { patternId: "experimental-cache", reason: "Now covered by unit tests." },
+            { patternId: "legacy-helper", reason: "Still load-bearing for legacy callers." },
+          ],
+          deprecations: [],
+          additions: [],
+        },
+        judgeModelId: "codex:default",
+        budget,
+        minNovelty: 4,
+        skipNovelty: true,
+      });
+
+      expect(applied.promoted).toBe(2);
+
+      // Promoted patterns are re-rendered from the parsed record, so the
+      // original final-section bullets must round-trip instead of the
+      // generic "Trivial scripts." fallback.
+      const cacheMd = readFileSync(
+        join(outDir, "my-skill/references/patterns/01-experimental-cache.md"),
+        "utf8",
+      );
+      expect(cacheMd).toContain("* Write-once paths.");
+      expect(cacheMd).not.toContain("Trivial scripts.");
+
+      const legacyMd = readFileSync(
+        join(outDir, "my-skill/references/patterns/02-legacy-helper.md"),
+        "utf8",
+      );
+      expect(legacyMd).toContain("* New modules.");
+      expect(legacyMd).not.toContain("Trivial scripts.");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
 });

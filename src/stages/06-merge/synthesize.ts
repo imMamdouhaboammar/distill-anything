@@ -5,6 +5,7 @@ import type { ReasoningEffort } from "../../core/config";
 import { callStructuredLlm } from "../../core/llm";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { collectOwnerMentions, extractGitHubRepo } from "../../core/attribution";
+import { extractMarkdownSection } from "../../core/markdown";
 import { countTokens } from "../../core/tokens";
 import {
   LoadedSkillPatternSchema,
@@ -92,10 +93,7 @@ export function discoverSkillDirs(inputs: string[]): string[] {
 }
 
 function extractSection(md: string, heading: string): string {
-  const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const re = new RegExp(`^## ${escaped}\\s*\\n([\\s\\S]*?)(?=^## |\\Z)`, "m");
-  const match = md.match(re);
-  return match?.[1]?.trim() ?? "";
+  return extractMarkdownSection(md, heading);
 }
 
 function extractBullets(sectionText: string): string[] {
