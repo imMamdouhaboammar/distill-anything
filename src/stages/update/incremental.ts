@@ -6,7 +6,7 @@ import type { ReasoningEffort } from "../../core/config";
 import { callStructuredLlm } from "../../core/llm";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { countTokens, formatNumberedLines, truncateToTokens } from "../../core/tokens";
-import { CandidatePatternSchema, type CandidatePattern } from "../../schemas/pattern";
+import { CandidatePatternSchema, EvidenceCitationSchema, type CandidatePattern } from "../../schemas/pattern";
 import type { VerifiedPattern } from "../../schemas/novelty";
 import type { RepoProfile } from "../../schemas/repo-profile";
 import { DistillReportSchema, type DistillReport, type UpdateHistoryEntry } from "../../schemas/report";
@@ -207,6 +207,25 @@ function loadExistingPatterns(patternsDir: string): ExistingPatternRecord[] {
       citations.push(cit);
     }
 
+    // Evidence integrity: never reconstruct a "verified" record from missing
+    // or malformed citations — reject before any mutation can persist it.
+    if (citations.length === 0) {
+      throw new Error(
+        `Existing pattern file "${filename}" has no parseable citation in its "Verified Source Evidence" section; ` +
+          `refusing to fabricate placeholder evidence. Repair the file or re-run a full distillation.`,
+      );
+    }
+    for (const cit of citations) {
+      const parsedCit = EvidenceCitationSchema.safeParse(cit);
+      if (!parsedCit.success) {
+        const problems = parsedCit.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ");
+        throw new Error(
+          `Existing pattern file "${filename}" has a malformed citation for "${cit.filePath}" (${problems}); ` +
+            `refusing to treat it as verified evidence. Repair the file or re-run a full distillation.`,
+        );
+      }
+    }
+
     const section = (h: string) => {
       const esc = h.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
       return rawMarkdown.match(new RegExp(`^## ${esc}\\s*\\n([\\s\\S]*?)(?=^## |\\Z)`, "m"))?.[1]?.trim() ?? "";
@@ -230,7 +249,7 @@ function loadExistingPatterns(patternsDir: string): ExistingPatternRecord[] {
         tradeOffs: bullets(section("Trade-Offs")).length > 0 ? bullets(section("Trade-Offs")) : ["Trade-off noted."],
         whenToApply: bullets(section("When to Apply")).length > 0 ? bullets(section("When to Apply")) : ["When applicable."],
         antiTriggers: bullets(section("Anti-Triggers (Do NOT Apply When)")).length > 0 ? bullets(section("Anti-Triggers (Do NOT Apply When)")) : ["Trivial scripts."],
-        citations: citations.length > 0 ? citations : [{ filePath: "src/index.ts", startLine: 1, endLine: 1, verbatimSnippet: "placeholder" }],
+        citations,
       },
       groundingVerified: true,
       blindBaselineSummary: "Preserved from prior verified distillation.",

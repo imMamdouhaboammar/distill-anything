@@ -313,3 +313,153 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
     }
   });
 });
+
+describe("incremental parser rejects malformed existing pattern evidence", () => {
+  const MALFORMED_VARIANTS: Array<{ name: string; markdown: string }> = [
+    {
+      name: "missing evidence section",
+      markdown: `# Experimental Cache
+
+- **Category**: \`memory_performance\`
+- **Maturity**: \`experimental_technique\`
+- **Evidence**: \`seen_explicit\`
+- **Novelty Audit**: \`4/5\` (Transferability: \`4/5\`)
+
+## Problem
+Repeated lookups are slow.
+
+## Default Approach (And Why It Breaks)
+Recompute every time.
+
+## Repository Pattern
+Cache entries in bounded LRU map.
+
+## Trade-Offs
+* Uses memory.
+
+## When to Apply
+* Hot read paths.
+
+## Anti-Triggers (Do NOT Apply When)
+* Write-once paths.
+`,
+    },
+    {
+      name: "malformed citation snippet",
+      markdown: `# Experimental Cache
+
+- **Category**: \`memory_performance\`
+- **Maturity**: \`experimental_technique\`
+- **Evidence**: \`seen_explicit\`
+- **Novelty Audit**: \`4/5\` (Transferability: \`4/5\`)
+
+## Problem
+Repeated lookups are slow.
+
+## Default Approach (And Why It Breaks)
+Recompute every time.
+
+## Repository Pattern
+Cache entries in bounded LRU map.
+
+## Verified Source Evidence
+**\`src/cache.ts\` (Lines 1–3)**
+\`\`\`ts
+x
+\`\`\`
+
+## Trade-Offs
+* Uses memory.
+
+## When to Apply
+* Hot read paths.
+
+## Anti-Triggers (Do NOT Apply When)
+* Write-once paths.
+`,
+    },
+  ];
+
+  for (const variant of MALFORMED_VARIANTS) {
+    test(`rejects ${variant.name} with diagnostics and writes nothing`, async () => {
+      const base = mkdtempSync(join(tmpdir(), "distill-inc-malformed-"));
+      try {
+        const outDir = join(base, "out");
+        const report = setupSkillOutput(outDir, "my-skill", "aaaa1111");
+        const skillDir = join(outDir, "my-skill");
+        const patternsDir = join(skillDir, "references", "patterns");
+        writeFileSync(join(patternsDir, "01-experimental-cache.md"), variant.markdown);
+
+        const before = {
+          broken: readFileSync(join(patternsDir, "01-experimental-cache.md"), "utf8"),
+          legacy: readFileSync(join(patternsDir, "02-legacy-helper.md"), "utf8"),
+          skill: readFileSync(join(skillDir, "SKILL.md"), "utf8"),
+          report: readFileSync(join(skillDir, "distill-report.json"), "utf8"),
+        };
+
+        let caught: Error | null = null;
+        try {
+          await applyIncrementalDecisions({
+            outSkillDir: skillDir,
+            report,
+            fromSha: "aaaa1111",
+            toSha: "bbbb2222",
+            analysisRoot: base,
+            decisions: { promotions: [], deprecations: [], additions: [] },
+            judgeModelId: "codex:default",
+            budget: new BudgetLedger(1.0),
+            minNovelty: 4,
+            skipNovelty: true,
+          });
+        } catch (err) {
+          caught = err instanceof Error ? err : new Error(String(err));
+        }
+
+        expect(caught).not.toBeNull();
+        expect(caught!.message).toContain("01-experimental-cache.md");
+        // No writes on failure: every pre-existing artifact is byte-identical.
+        expect(readFileSync(join(patternsDir, "01-experimental-cache.md"), "utf8")).toBe(before.broken);
+        expect(readFileSync(join(patternsDir, "02-legacy-helper.md"), "utf8")).toBe(before.legacy);
+        expect(readFileSync(join(skillDir, "SKILL.md"), "utf8")).toBe(before.skill);
+        expect(readFileSync(join(skillDir, "distill-report.json"), "utf8")).toBe(before.report);
+      } finally {
+        rmSync(base, { recursive: true, force: true });
+      }
+    });
+  }
+
+  test("valid legacy evidence retains its real citation and no placeholder is synthesized", async () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-legacy-"));
+    try {
+      const outDir = join(base, "out");
+      const report = setupSkillOutput(outDir, "my-skill", "aaaa1111");
+      const skillDir = join(outDir, "my-skill");
+      const patternsDir = join(skillDir, "references", "patterns");
+
+      const applied = await applyIncrementalDecisions({
+        outSkillDir: skillDir,
+        report,
+        fromSha: "aaaa1111",
+        toSha: "bbbb2222",
+        analysisRoot: base,
+        decisions: { promotions: [], deprecations: [], additions: [] },
+        judgeModelId: "codex:default",
+        budget: new BudgetLedger(1.0),
+        minNovelty: 4,
+        skipNovelty: true,
+      });
+
+      expect(applied.report.patternsKept).toBe(2);
+      const cacheMd = readFileSync(join(patternsDir, "01-experimental-cache.md"), "utf8");
+      const legacyMd = readFileSync(join(patternsDir, "02-legacy-helper.md"), "utf8");
+      expect(cacheMd).toContain("`src/cache.ts`");
+      expect(legacyMd).toContain("`src/legacy.ts`");
+      expect(cacheMd).not.toContain("src/index.ts");
+      expect(legacyMd).not.toContain("src/index.ts");
+      expect(cacheMd).not.toContain("placeholder");
+      expect(legacyMd).not.toContain("placeholder");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
