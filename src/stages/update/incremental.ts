@@ -191,7 +191,7 @@ function loadExistingPatterns(patternsDir: string): ExistingPatternRecord[] {
 
     const citedFiles: string[] = [];
     const citations: CandidatePattern["citations"] = [];
-    const citRe = /\*\*`([^`]+)`\s+\(Lines\s+(\d+)[–-](\d+)\)\*\*(?:\s+·\s+Commit\s+`([^`]+)`)?[^\n]*\n```[^\n]*\n([\s\S]*?)\n```/g;
+    const citRe = /\*\*`([^`]+)`\s+\(Lines\s+(\d+)[–-](\d+)\)\*\*(?:\s+·\s+Commit\s+`([^`]+)`)?[^\n]*\n(`{3,})([^\n]*)\n([\s\S]*?)\n\5[ \t]*(?=\n|$)/g;
     for (const m of rawMarkdown.matchAll(citRe)) {
       const fp = m[1]?.trim();
       if (!fp) continue;
@@ -200,7 +200,7 @@ function loadExistingPatterns(patternsDir: string): ExistingPatternRecord[] {
         filePath: fp,
         startLine: Number(m[2]) || 1,
         endLine: Number(m[3]) || 1,
-        verbatimSnippet: m[5] ?? "code",
+        verbatimSnippet: m[7] ?? "code",
       };
       const sha = m[4]?.trim();
       if (sha) cit.commitSha = sha;

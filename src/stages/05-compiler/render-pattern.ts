@@ -1,5 +1,6 @@
 import { extname } from "node:path";
 import type { VerifiedPattern } from "../../schemas/novelty";
+import { fenceForSnippet } from "../../core/fences";
 import { countTokens } from "../../core/tokens";
 
 const PATTERN_HARD_CAP = 900;
@@ -80,11 +81,12 @@ function formatPatternMarkdown(
     }
 
     const fenceLang = inferFenceLanguage(c.filePath, primaryLanguage);
+    const fence = fenceForSnippet(snippet);
     lines.push(
       `**\`${c.filePath}\` (Lines ${c.startLine}–${endLine})**${commitPart}${condensedNote}`,
-      `\`\`\`${fenceLang}`,
+      `${fence}${fenceLang}`,
       snippet,
-      "```",
+      fence,
       "",
     );
   }

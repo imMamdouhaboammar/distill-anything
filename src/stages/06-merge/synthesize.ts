@@ -5,6 +5,7 @@ import type { ReasoningEffort } from "../../core/config";
 import { callStructuredLlm } from "../../core/llm";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { collectOwnerMentions, extractGitHubRepo } from "../../core/attribution";
+import { fenceForSnippet } from "../../core/fences";
 import { countTokens } from "../../core/tokens";
 import {
   LoadedSkillPatternSchema,
@@ -155,15 +156,15 @@ export function parsePatternMarkdown(
 
   const citations: LoadedCitation[] = [];
   const citationRe =
-    /\*\*`([^`]+)`\s+\(Lines\s+(\d+)[–-](\d+)\)\*\*(?:\s+·\s+Commit\s+`([^`]+)`)?[^\n]*\n```([^\n]*)\n([\s\S]*?)\n```/g;
+    /\*\*`([^`]+)`\s+\(Lines\s+(\d+)[–-](\d+)\)\*\*(?:\s+·\s+Commit\s+`([^`]+)`)?[^\n]*\n(`{3,})([^\n]*)\n([\s\S]*?)\n\5[ \t]*(?=\n|$)/g;
 
   for (const m of evidenceSection.matchAll(citationRe)) {
     const filePath = m[1]?.trim() ?? "";
     const startLine = Number(m[2]);
     const endLine = Number(m[3]);
     const commitSha = m[4]?.trim() || report.profile.commitSha || undefined;
-    const fenceLang = m[5]?.trim() || "text";
-    const verbatimSnippet = m[6] ?? "";
+    const fenceLang = m[6]?.trim() || "text";
+    const verbatimSnippet = m[7] ?? "";
 
     if (!filePath || !Number.isFinite(startLine) || !Number.isFinite(endLine) || !verbatimSnippet) {
       continue;
@@ -358,11 +359,12 @@ function formatMergedPatternMarkdown(
       }
     }
 
+    const fence = fenceForSnippet(snippet);
     lines.push(
       `**\`${c.repoName}@${c.commitSha}:${c.filePath}\` (Lines ${c.startLine}–${endLine})**${condensedNote}`,
-      `\`\`\`${c.fenceLang}`,
+      `${fence}${c.fenceLang}`,
       snippet,
-      "```",
+      fence,
       "",
     );
   }
