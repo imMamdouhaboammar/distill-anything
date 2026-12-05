@@ -17,6 +17,14 @@ function runGit(args: string[], cwd: string): void {
   }
 }
 
+function gitOutput(args: string[], cwd: string): string {
+  const res = spawnSync("git", args, { cwd, encoding: "utf8" });
+  if (res.status !== 0) {
+    throw new Error(`git ${args.join(" ")} failed: ${res.stderr}`);
+  }
+  return (res.stdout ?? "").trim();
+}
+
 function createSampleSkill(dir: string, slug: string, category: string, language: string): void {
   mkdirSync(join(dir, "references/patterns"), { recursive: true });
   writeFileSync(
@@ -228,4 +236,80 @@ describe("publish stage and CLI wiring", () => {
       rmSync(sandbox, { recursive: true, force: true });
     }
   });
+
+  test("publishes main then other from the same cached worktree and rejects a nonexistent branch", () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "distill-pub-branch-test-"));
+    try {
+      const bareRepo = join(sandbox, "awesome.git");
+      const seedRepo = join(sandbox, "seed");
+      mkdirSync(bareRepo, { recursive: true });
+      runGit(["init", "--bare", "--initial-branch=main"], bareRepo);
+
+      runGit(["clone", bareRepo, seedRepo], sandbox);
+      runGit(["config", "user.name", "Test"], seedRepo);
+      runGit(["config", "user.email", "test@example.com"], seedRepo);
+      writeFileSync(join(seedRepo, "README.md"), "# Main branch\n");
+      runGit(["add", "-A"], seedRepo);
+      runGit(["commit", "-m", "main init"], seedRepo);
+      runGit(["push", "-u", "origin", "main"], seedRepo);
+
+      runGit(["checkout", "-b", "other"], seedRepo);
+      writeFileSync(join(seedRepo, "README.md"), "# Other branch\n");
+      runGit(["add", "-A"], seedRepo);
+      runGit(["commit", "-m", "other init"], seedRepo);
+      runGit(["push", "-u", "origin", "other"], seedRepo);
+      runGit(["checkout", "main"], seedRepo);
+
+      const skillA = join(sandbox, "skill-a");
+      const skillB = join(sandbox, "skill-b");
+      createSampleSkill(skillA, "alpha-engine", "concurrency", "rust");
+      createSampleSkill(skillB, "beta-queue", "concurrency", "typescript");
+
+      // First publish shallow-clones main into the cache (single-branch clone).
+      const workDir = join(sandbox, "cache");
+      const resMain = publishSkillToAwesomeRepo({
+        skillDir: skillA,
+        repo: bareRepo,
+        branch: "main",
+        workDir,
+      });
+      expect(resMain.status).toBe("published");
+      const mainTip = gitOutput(["--git-dir", bareRepo, "rev-parse", "main"], sandbox);
+
+      // Second publish to a different existing branch must reuse the same cache.
+      const resOther = publishSkillToAwesomeRepo({
+        skillDir: skillB,
+        repo: bareRepo,
+        branch: "other",
+        workDir,
+      });
+      expect(resOther.status).toBe("published");
+      expect(resOther.branch).toBe("other");
+      expect(readFileSync(join(workDir, "README.md"), "utf8")).toContain("Other branch");
+      expect(
+        gitOutput(["--git-dir", bareRepo, "show", "other:skills/beta-queue/SKILL.md"], sandbox),
+      ).toContain("beta-queue");
+      // Publishing to other must not move main.
+      expect(gitOutput(["--git-dir", bareRepo, "rev-parse", "main"], sandbox)).toBe(mainTip);
+
+      // An explicitly requested nonexistent branch fails cleanly and creates nothing.
+      expect(() =>
+        publishSkillToAwesomeRepo({
+          skillDir: skillB,
+          repo: bareRepo,
+          branch: "nope",
+          workDir,
+        }),
+      ).toThrow();
+      const probe = spawnSync(
+        "git",
+        ["--git-dir", bareRepo, "rev-parse", "--verify", "refs/heads/nope"],
+        { cwd: sandbox, encoding: "utf8" },
+      );
+      expect(probe.status).not.toBe(0);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+    // Three sequential publishes against real git exceed bun's default 5s per-test timeout.
+  }, 60_000);
 });
