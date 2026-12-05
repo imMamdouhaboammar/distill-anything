@@ -1,7 +1,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { EMBEDDED_PROMPTS } from "./embedded-assets";
 
-function resolvePromptPath(filename: string): string {
+function resolvePromptPath(filename: string): string | null {
   const candidates = [
     resolve(import.meta.dir, "../../prompts", filename),
     resolve(dirname(process.execPath), "prompts", filename),
@@ -10,11 +11,16 @@ function resolvePromptPath(filename: string): string {
   for (const c of candidates) {
     if (existsSync(c)) return c;
   }
-  throw new Error(`Prompt template not found: ${filename}`);
+  return null;
 }
 
 export function loadPromptTemplate(filename: string): string {
-  return readFileSync(resolvePromptPath(filename), "utf8");
+  const path = resolvePromptPath(filename);
+  if (path) return readFileSync(path, "utf8");
+  // Standalone binaries carry the templates embedded (see embedded-assets.ts).
+  const embedded = EMBEDDED_PROMPTS[filename];
+  if (embedded !== undefined) return embedded;
+  throw new Error(`Prompt template not found: ${filename}`);
 }
 
 /**
