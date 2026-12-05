@@ -28,7 +28,7 @@ const SharedOptionsShape = {
   gitDepth: z.coerce.number().int().positive().max(2000).default(150),
   skipNovelty: z.boolean().default(false),
   noGit: z.boolean().default(false),
-  publish: z.boolean().default(true),
+  publish: z.boolean().optional(),
   publishRepo: z.string().min(1).optional(),
   discuss: z.boolean().optional(),
   discussTarget: z.enum(["auto", "source", "awesome"]).optional(),
@@ -94,7 +94,7 @@ export const CliMergeOptionsSchema = z.object({
   modelExplicit: z.boolean().default(false),
   reasoning: ReasoningEffortSchema.optional(),
   maxBudget: z.coerce.number().positive().default(10.0),
-  publish: z.boolean().default(true),
+  publish: z.boolean().optional(),
   publishRepo: z.string().min(1).optional(),
   discuss: z.boolean().optional(),
   discussTarget: z.enum(["auto", "source", "awesome"]).optional(),
@@ -207,6 +207,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--reasoning <effort>", "Override Codex thinking effort (low|medium|high|xhigh|max|ultra)")
     .option("--max-budget <usd>", "Hard USD cap", "10.00")
     .option("--publish", "Publish unified skill to the configured awesome repo (default: enabled)")
+    .option("--no-publish", "Skip publishing the unified skill")
     .option("--publish-repo <repo>", "Override awesome repository (owner/repo or Git URL)")
     .option("--discuss", "Open a new GitHub Discussion with the unified playbook")
     .option("--discuss-target <target>", "Discussion target repo (auto|source|awesome)")
@@ -216,7 +217,9 @@ export function parseCliArgs(argv: string[]): CliOptions {
       const modelExplicit =
         cmd.getOptionValueSource("model") === "cli" ||
         cmd.parent?.getOptionValueSource("model") === "cli";
-      const publishExplicit = cmd.getOptionValueSource("publish") === "cli";
+      const publishExplicit =
+        cmd.getOptionValueSource("publish") === "cli" ||
+        cmd.parent?.getOptionValueSource("publish") === "cli";
       const rawOpts: Record<string, unknown> = {
         mode: "merge",
         skillDirs,
@@ -308,6 +311,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--skip-novelty", "Bypass Stage 4 (marks output unverified)", false)
     .option("--no-git", "Skip git metadata resolution")
     .option("--publish", "Publish compiled skill to the configured awesome repo (default: enabled)")
+    .option("--no-publish", "Skip publishing the compiled skill")
     .option("--publish-repo <repo>", "Override awesome repository (owner/repo or Git URL)")
     .option("--discuss", "Open a new GitHub Discussion with the distilled playbook")
     .option("--discuss-target <target>", "Discussion target repo (auto|source|awesome)")
@@ -316,7 +320,9 @@ export function parseCliArgs(argv: string[]): CliOptions {
       const opts = cmd.optsWithGlobals<Record<string, unknown>>();
       const modelExplicit = cmd.getOptionValueSource("model") === "cli";
       const judgeModelExplicit = cmd.getOptionValueSource("judgeModel") === "cli";
-      const publishExplicit = cmd.getOptionValueSource("publish") === "cli";
+      const publishExplicit =
+        cmd.getOptionValueSource("publish") === "cli" ||
+        cmd.parent?.getOptionValueSource("publish") === "cli";
       const rawOpts: Record<string, unknown> = {
         mode: "from-findings",
         findingsFile,
@@ -366,6 +372,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--update", "Incrementally update an existing skill directory from git delta since lastCommitSha", false)
     .option("--no-git", "Skip git history mining for repositories without commit logs")
     .option("--publish", "Publish compiled skill to the configured awesome repo (default: enabled)")
+    .option("--no-publish", "Skip publishing the compiled skill")
     .option("--publish-repo <repo>", "Override awesome repository (owner/repo or Git URL)")
     .option("--discuss", "Open a new GitHub Discussion with the distilled playbook")
     .option("--discuss-target <target>", "Discussion target repo (auto|source|awesome)")

@@ -98,15 +98,17 @@ describe("publish stage and CLI wiring", () => {
     const defaultPub = parseCliArgs(["bun", "distill", "https://github.com/a/b"]);
     expect(defaultPub.mode).toBe("repo");
     if (defaultPub.mode === "repo") {
-      expect(defaultPub.publish).toBe(true);
+      // Omitted flag stays undefined so saved autoPublish preferences apply;
+      // with no saved config the effective default still publishes.
+      expect(defaultPub.publish).toBeUndefined();
+      expect(resolvePublishSettings({ cliPublish: defaultPub.publish, config: null }).shouldPublish).toBe(true);
     }
 
-    const noPubProc = Bun.spawnSync(["bun", "run", "bin/distill-anything.ts", "https://github.com/a/b", "--no-publish"], {
-      cwd: process.cwd(),
-      stdout: "pipe",
-      stderr: "pipe",
-    });
-    expect(noPubProc.exitCode).not.toBe(0);
+    const noPub = parseCliArgs(["bun", "distill", "https://github.com/a/b", "--no-publish"]);
+    expect(noPub.mode).toBe("repo");
+    if (noPub.mode === "repo") {
+      expect(noPub.publish).toBe(false);
+    }
 
     const withPub = parseCliArgs([
       "bun",
