@@ -34,7 +34,7 @@ body:
     id: codex_version
     attributes:
       label: Codex CLI Version (if applicable)
-      description: Output of `codex --version` or `N/A` if using another provider
+      description: Output of `codex --version`, or `N/A` if the report only involves a dry run or the offline unit tests, which do not invoke Codex. Live runs support Codex CLI only; there is no alternative provider.
       placeholder: "1.0.7"
     validations:
       required: false

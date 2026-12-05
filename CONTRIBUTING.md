@@ -6,7 +6,7 @@ Contributions are welcome. This guide covers local setup, testing expectations, 
 
 - [Bun](https://bun.sh) >= 1.2.0
 - Git
-- A configured model provider for live end-to-end runs (such as Codex CLI, or an API key for Anthropic, OpenAI, or Google). Unit tests run offline with deterministic fixtures and do not require an API key.
+- [Codex CLI](https://github.com/openai/codex) installed and authenticated (`codex login`) for live end-to-end runs. Live runs are Codex-only: models are specified as `codex:<model>`, and API keys for Anthropic, OpenAI, or Google are not supported as alternative runtimes. Unit tests run offline with deterministic fixtures; no Codex installation or API key is required.
 
 ## Local Setup
 
