@@ -46,7 +46,7 @@ function buildSkillMarkdown(params: {
     "",
     `# ${profile.repoName} Engineering Playbook${unverified ? " (Unverified — Novelty Gate Skipped)" : ""}`,
     "",
-    `- **Source**: ${formatSourceAttribution(profile.source, profile.commitSha)}`,
+    `- **Source**: ${formatSourceAttribution(profile.source, profile.commitSha, profile.worktreeDirty ?? false)}`,
     `- **Maturity**: \`${profile.maturity.classification}\``,
     ...(groundingMode === "ungrounded_notes"
       ? ["- **Evidence**: `ungrounded_notes` (snippets not verified against disk)"]

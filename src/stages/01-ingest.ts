@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
 import fg from "fast-glob";
 import ignore from "ignore";
+import { listWorktreeDirtyFiles } from "../core/git";
 import type { MaturityClassification, RepoProfile } from "../schemas/repo-profile";
 
 export interface DiscoveredFile {
@@ -383,11 +384,22 @@ export async function ingestRepository(options: {
       : basename(repoRoot);
     const skillSlug = options.nameOverride ?? toKebabSlug(derivedName);
 
+    // Files are read from the live worktree, so when it is dirty the evidence
+    // does not correspond to commitSha; record exactly which analyzed files
+    // carry uncommitted content instead of claiming commit-identical evidence.
+    const dirtySet = new Set(isGitRepo ? listWorktreeDirtyFiles(analysisRoot) : []);
+    const dirtyFiles = files
+      .map((f) => f.relPath)
+      .filter((relPath) => dirtySet.has(relPath))
+      .sort();
+
     const profile: RepoProfile = {
       source: options.source,
       repoName: derivedName,
       skillSlug,
       commitSha,
+      worktreeDirty: dirtyFiles.length > 0,
+      dirtyFiles,
       subpath: relative(repoRoot, analysisRoot) || ".",
       analyzedAt: new Date().toISOString(),
       primaryLanguage,

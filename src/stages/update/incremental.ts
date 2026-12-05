@@ -3,6 +3,7 @@ import { basename, extname, join, resolve } from "node:path";
 import { z } from "zod";
 import type { BudgetLedger } from "../../core/budget";
 import type { ReasoningEffort } from "../../core/config";
+import { listWorktreeDirtyFiles } from "../../core/git";
 import { callStructuredLlm } from "../../core/llm";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { countTokens, formatNumberedLines, truncateToTokens } from "../../core/tokens";
@@ -113,6 +114,8 @@ export interface GitDeltaSummary {
   diffStat: string;
   changedFiles: string[];
   changedSourceFiles: string[];
+  /** Changed source files whose live worktree content differs from `toSha`. */
+  worktreeDirtyFiles: string[];
   boundedDelta: string;
   deltaTokens: number;
 }
@@ -133,6 +136,7 @@ export function computeGitDelta(repoRoot: string, fromSha: string, toSha = "HEAD
     chunks.push("## Diff Stat\n" + statRes.stdout);
   }
 
+  const worktreeDirtyFiles: string[] = [];
   for (const relPath of changedSourceFiles) {
     const diffRes = runGitSync(["diff", `${fromSha}..${toSha}`, "--", relPath], repoRoot);
     if (diffRes.ok && diffRes.stdout) {
@@ -142,7 +146,17 @@ export function computeGitDelta(repoRoot: string, fromSha: string, toSha = "HEAD
     if (existsSync(absPath)) {
       try {
         const content = readFileSync(absPath, "utf8");
-        chunks.push(`\n### Current Source (${relPath})\n${formatNumberedLines(content)}`);
+        // The excerpt is read from the live worktree, not from toSha; when the
+        // two differ, label the excerpt instead of presenting it as toSha content.
+        const matchesToSha = runGitSync(["diff", "--quiet", toSha, "--", relPath], repoRoot).ok;
+        if (matchesToSha) {
+          chunks.push(`\n### Current Source (${relPath})\n${formatNumberedLines(content)}`);
+        } else {
+          worktreeDirtyFiles.push(relPath);
+          chunks.push(
+            `\n### Current Source (${relPath})\n> Provenance: read from the live working tree; includes uncommitted changes and may differ from \`${toSha}\`.\n${formatNumberedLines(content)}`,
+          );
+        }
       } catch {
         // ignore unreadable file
       }
@@ -156,6 +170,7 @@ export function computeGitDelta(repoRoot: string, fromSha: string, toSha = "HEAD
     diffStat: statRes.ok ? statRes.stdout : "",
     changedFiles,
     changedSourceFiles,
+    worktreeDirtyFiles,
     boundedDelta,
     deltaTokens: countTokens(boundedDelta),
   };
@@ -377,9 +392,14 @@ export async function applyIncrementalDecisions(params: {
     }
   });
 
+  // Grounding below reads live worktree files; record the current dirty state
+  // so the new commitSha is not mistaken for commit-identical evidence.
+  const dirtyFiles = listWorktreeDirtyFiles(params.analysisRoot);
   const updatedProfile: RepoProfile = {
     ...params.report.profile,
     commitSha: params.toSha,
+    worktreeDirty: dirtyFiles.length > 0,
+    dirtyFiles,
     analyzedAt: new Date().toISOString(),
   };
 
@@ -471,11 +491,14 @@ export async function runIncrementalUpdate(params: {
       costUsd: 0,
       updatedAt: new Date().toISOString(),
     };
+    const dirtyFiles = listWorktreeDirtyFiles(params.analysisRoot);
     const updatedReport: DistillReport = {
       ...priorReport,
       profile: {
         ...priorReport.profile,
         commitSha: toSha,
+        worktreeDirty: dirtyFiles.length > 0,
+        dirtyFiles,
         analyzedAt: new Date().toISOString(),
       },
       updateHistory: [...(priorReport.updateHistory ?? []), historyEntry],

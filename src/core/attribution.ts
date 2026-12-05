@@ -35,13 +35,16 @@ export function formatGitHubOwnerMention(source: string): string | null {
 }
 
 /** Formats the SKILL.md Source line with GitHub link and `@owner` attribution when available. */
-export function formatSourceAttribution(source: string, commitSha: string | null): string {
+export function formatSourceAttribution(source: string, commitSha: string | null, worktreeDirty = false): string {
   const commitShort = commitSha ? commitSha.slice(0, 8) : "no-git";
+  // A dirty worktree means the evidence was read live and may differ from the
+  // named commit; say so instead of implying commit-identical provenance.
+  const dirtyNote = worktreeDirty ? " + uncommitted worktree changes" : "";
   const ref = extractGitHubRepo(source);
   if (!ref) {
-    return `\`${source}\` @ \`${commitShort}\``;
+    return `\`${source}\` @ \`${commitShort}\`${dirtyNote}`;
   }
-  return `[\`${ref.slug}\`](${ref.url}) @ \`${commitShort}\` (by [@${ref.owner}](https://github.com/${ref.owner}))`;
+  return `[\`${ref.slug}\`](${ref.url}) @ \`${commitShort}\`${dirtyNote} (by [@${ref.owner}](https://github.com/${ref.owner}))`;
 }
 
 /** Collects deduplicated `@owner` mentions from a list of source strings. */

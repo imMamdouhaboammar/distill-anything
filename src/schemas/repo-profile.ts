@@ -18,6 +18,11 @@ export const RepoProfileSchema = z.object({
   repoName: z.string(),
   skillSlug: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   commitSha: z.string().nullable(),
+  // Provenance honesty: true when analyzed evidence came from a dirty local
+  // worktree, i.e. file contents may differ from `commitSha`. Absent on
+  // reports written before this field existed (treat as clean/unknown).
+  worktreeDirty: z.boolean().optional(),
+  dirtyFiles: z.array(z.string()).optional(),
   subpath: z.string(),
   analyzedAt: z.string().datetime(),
   primaryLanguage: z.string(),
