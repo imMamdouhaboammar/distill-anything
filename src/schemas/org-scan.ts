@@ -33,6 +33,13 @@ export const OrgScanRepoResultSchema = z.object({
   error: z.string().optional(),
 });
 
+export const OrgScanDiscoverySchema = z.object({
+  complete: z.boolean(),
+  terminationReason: z.enum(["limit_reached", "exhausted", "page_ceiling"]),
+  pagesFetched: z.number().int().nonnegative(),
+  hasNextPage: z.boolean(),
+});
+
 export const OrgScanReportSchema = z.object({
   version: z.literal("2.0"),
   org: z.string(),
@@ -47,6 +54,7 @@ export const OrgScanReportSchema = z.object({
   }),
   authenticated: z.boolean(),
   totalCandidatesFound: z.number().int().nonnegative(),
+  discovery: OrgScanDiscoverySchema,
   skippedOversizedRepos: z
     .array(
       z.object({
@@ -60,6 +68,7 @@ export const OrgScanReportSchema = z.object({
   topRecommendations: z.array(z.string()),
 });
 
+export type OrgScanDiscovery = z.infer<typeof OrgScanDiscoverySchema>;
 export type GitHubRepoSummary = z.infer<typeof GitHubRepoSummarySchema>;
 export type OrgScanRepoResult = z.infer<typeof OrgScanRepoResultSchema>;
 export type OrgScanReport = z.infer<typeof OrgScanReportSchema>;

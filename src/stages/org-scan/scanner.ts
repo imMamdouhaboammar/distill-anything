@@ -8,6 +8,7 @@ import type { SignalBundle } from "../../schemas/signal-bundle";
 import {
   GitHubRepoSummarySchema,
   type GitHubRepoSummary,
+  type OrgScanDiscovery,
   type OrgScanRepoResult,
   type OrgScanReport,
 } from "../../schemas/org-scan";
@@ -27,6 +28,9 @@ export interface OrgScanOptions {
 }
 
 const DEFAULT_CLONE_TIMEOUT_MS = 45_000;
+
+/** Bounded pagination policy for org discovery: at most this many 100-repo pages are fetched. */
+export const ORG_SCAN_MAX_PAGES = 5;
 
 /** Resolves a GitHub token from GITHUB_TOKEN, GH_TOKEN, or `gh auth token`. */
 export function resolveGitHubToken(): string | null {
@@ -129,19 +133,21 @@ export function computeSignalDensityScore(bundle: SignalBundle): number {
   return Number(Math.max(0, raw).toFixed(2));
 }
 
-async function fetchOrgRepos(
+export async function fetchOrgRepos(
   org: string,
   options: OrgScanOptions,
   token: string | null,
 ): Promise<{
   candidates: GitHubRepoSummary[];
   skippedOversizedRepos: Array<{ name: string; fullName: string; sizeMb: number }>;
+  discovery: OrgScanDiscovery;
 }> {
   const collected: GitHubRepoSummary[] = [];
-  const maxPages = 5;
   const maxSizeMb = options.maxSizeMb ?? 150;
+  let pagesFetched = 0;
+  let terminationReason: OrgScanDiscovery["terminationReason"] = "exhausted";
 
-  for (let page = 1; page <= maxPages; page++) {
+  for (let page = 1; page <= ORG_SCAN_MAX_PAGES; page++) {
     const url =
       `https://api.github.com/orgs/${encodeURIComponent(org)}/repos` +
       `?sort=pushed&direction=desc&per_page=100&page=${page}`;
@@ -169,6 +175,7 @@ async function fetchOrgRepos(
 
     const raw = (await res.json()) as unknown[];
     if (!Array.isArray(raw) || raw.length === 0) break;
+    pagesFetched = page;
 
     for (const item of raw) {
       const parsed = GitHubRepoSummarySchema.safeParse(item);
@@ -178,8 +185,17 @@ async function fetchOrgRepos(
     }
 
     const matchingSoFar = filterOrgRepos(collected, { ...options, maxSizeMb });
-    if (matchingSoFar.length >= options.limit || raw.length < 100) {
+    if (matchingSoFar.length >= options.limit) {
+      terminationReason = "limit_reached";
       break;
+    }
+    if (raw.length < 100) {
+      terminationReason = "exhausted";
+      break;
+    }
+    if (page === ORG_SCAN_MAX_PAGES) {
+      // Full final page at the ceiling: more repositories may exist undiscovered.
+      terminationReason = "page_ceiling";
     }
   }
 
@@ -194,7 +210,13 @@ async function fetchOrgRepos(
     }));
 
   const candidates = filterOrgRepos(collected, { ...options, maxSizeMb });
-  return { candidates, skippedOversizedRepos };
+  const discovery: OrgScanDiscovery = {
+    complete: terminationReason !== "page_ceiling",
+    terminationReason,
+    pagesFetched,
+    hasNextPage: terminationReason === "page_ceiling",
+  };
+  return { candidates, skippedOversizedRepos, discovery };
 }
 
 async function cloneWithTimeout(
@@ -246,7 +268,12 @@ export async function scanOrganization(options: OrgScanOptions): Promise<OrgScan
 
   const maxSizeMb = options.maxSizeMb ?? 150;
   options.onInfo?.(`Fetching repositories for organization "${options.org}"...`);
-  const { candidates, skippedOversizedRepos } = await fetchOrgRepos(options.org, options, token);
+  const { candidates, skippedOversizedRepos, discovery } = await fetchOrgRepos(options.org, options, token);
+  if (!discovery.complete) {
+    options.onWarn?.(
+      `Repository discovery is incomplete: scanned ${discovery.pagesFetched} pages and reached the ${ORG_SCAN_MAX_PAGES}-page ceiling before exhausting organization "${options.org}". More matching repositories may exist beyond the scanned pages, so these results are partial.`,
+    );
+  }
   for (const skipped of skippedOversizedRepos) {
     options.onWarn?.(`Skipping oversized repo ${skipped.fullName} (${skipped.sizeMb} MB > --max-size-mb ${maxSizeMb}).`);
   }
@@ -402,6 +429,7 @@ export async function scanOrganization(options: OrgScanOptions): Promise<OrgScan
     },
     authenticated: Boolean(token),
     totalCandidatesFound: candidates.length,
+    discovery,
     repos: results,
     topRecommendations,
   };
@@ -418,6 +446,13 @@ export function formatOrgScanTable(report: OrgScanReport): string {
     `=== distill-anything scan-org: ${report.org} (${report.repos.length} repos) ===`,
     "",
   ];
+
+  if (!report.discovery.complete) {
+    lines.push(
+      `⚠ Incomplete discovery: reached the ${ORG_SCAN_MAX_PAGES}-page ceiling after ${report.discovery.pagesFetched} pages — more repositories may exist beyond the scanned pages; results are partial.`,
+      "",
+    );
+  }
 
   const headers = ["Rank", "Repo", "Language", "Maturity", "Top Signal Files", "Signal Score", "Est. Distill Cost"];
   const rows = report.repos.map((r) => [
