@@ -35,7 +35,9 @@ function buildSkillMarkdown(params: {
     const anti = maxCellWords
       ? limitWords(vp.pattern.antiTriggers[0] ?? "", maxCellWords)
       : (vp.pattern.antiTriggers[0] ?? "").replace(/\|/g, "/").replace(/\s+/g, " ").trim();
-    return `| ${vp.pattern.title} | \`${vp.pattern.category}\` | ${trigger} | ${anti} | [\`${filename}\`](references/patterns/${filename}) |`;
+    // Title is schema-free text: normalize pipes/line breaks like the trigger cells so the 5-column table cannot break.
+    const title = vp.pattern.title.replace(/\|/g, "/").replace(/\s+/g, " ").trim();
+    return `| ${title} | \`${vp.pattern.category}\` | ${trigger} | ${anti} | [\`${filename}\`](references/patterns/${filename}) |`;
   });
 
   const lines: string[] = [
