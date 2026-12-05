@@ -293,13 +293,15 @@ export async function applyIncrementalDecisions(params: {
 
   const finalPatterns: Array<{ vp: VerifiedPattern; preservedMarkdown?: string }> = [];
   const replacementCandidates: CandidatePattern[] = [];
+  // Deletions are staged, not executed: the prior skill must stay intact
+  // until grounding and the novelty gate have succeeded (commit point below).
+  const pendingDeletions: string[] = [];
 
   for (const rec of existing) {
     const dep = depMap.get(rec.patternId);
     if (dep) {
       deprecated += 1;
-      const oldPath = join(patternsDir, rec.filename);
-      if (existsSync(oldPath)) rmSync(oldPath, { force: true });
+      pendingDeletions.push(join(patternsDir, rec.filename));
       if (dep.replacementPattern) {
         replacementCandidates.push(dep.replacementPattern);
       }
@@ -362,6 +364,12 @@ export async function applyIncrementalDecisions(params: {
       added += 1;
       finalPatterns.push({ vp });
     }
+  }
+
+  // Commit point: verification succeeded, so staged deprecations may now
+  // remove their files before the consistent replacement set is written.
+  for (const oldPath of pendingDeletions) {
+    if (existsSync(oldPath)) rmSync(oldPath, { force: true });
   }
 
   // Write updated pattern files (preserving unchanged files verbatim)
