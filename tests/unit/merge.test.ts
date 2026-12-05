@@ -19,6 +19,7 @@ function createFixtureSkill(
   repoName: string,
   commitSha: string,
   patterns: Array<{ id: string; title: string; category: string; snippet: string; filePath: string }>,
+  groundingMode: "verified_disk" | "ungrounded_notes" = "verified_disk",
 ): string {
   const skillDir = join(parentDir, slug);
   const patternsDir = join(skillDir, "references", "patterns");
@@ -49,7 +50,7 @@ function createFixtureSkill(
       },
     },
     outputPath: skillDir,
-    groundingMode: "verified_disk",
+    groundingMode,
     minNovelty: 4,
     totalCandidatesExtracted: patterns.length,
     groundingFailures: 0,
@@ -284,6 +285,89 @@ describe("Phase 2: Cross-Repo Skill Synthesis (distill-anything merge)", () => {
       expect(firstPatternMd).toContain("When `repo-b` Wins");
       expect(firstPatternMd).toContain("repo-a@aaaa1111:src/a_0.rs");
       expect(firstPatternMd).toContain("repo-b@bbbb2222:src/b_0.rs");
+
+      // Two verified inputs keep verified_disk provenance
+      expect(compiled.groundingMode).toBe("verified_disk");
+      expect(compiled.skillMd).not.toContain("ungrounded_notes");
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("propagates ungrounded provenance instead of relabeling merged output as verified_disk", () => {
+    const parent = mkdtempSync(join(tmpdir(), "distill-merge-grounding-"));
+    try {
+      // skill-a mimics a --repo --allow-ungrounded findings skill: it retains a
+      // commit SHA and citations, but its report records ungrounded_notes.
+      createFixtureSkill(
+        parent,
+        "skill-a",
+        "repo-a",
+        "aaaa1111",
+        [
+          {
+            id: "ring-buffer",
+            title: "Lock-Free Ring Buffer",
+            category: "concurrency",
+            filePath: "src/ring.rs",
+            snippet: "pub fn push_atomic(&self, v: u64) -> bool { true }",
+          },
+        ],
+        "ungrounded_notes",
+      );
+      createFixtureSkill(parent, "skill-b", "repo-b", "bbbb2222", [
+        {
+          id: "sharded-map",
+          title: "Sharded Concurrent Map",
+          category: "concurrency",
+          filePath: "src/shard.rs",
+          snippet: "pub fn shard_idx(key: u64) -> usize { (key as usize) & 63 }",
+        },
+      ]);
+
+      const loadedSkills = loadDistilledSkills([parent]);
+      expect(loadedSkills.length).toBe(2);
+
+      const synthesis: MergeSynthesisOutput = {
+        operatingConstraints: ["High-throughput low-latency systems"],
+        mergedPatterns: [
+          {
+            id: "bounded-concurrent-queue",
+            title: "Bounded Concurrent Queue vs Sharded Map",
+            category: "concurrency",
+            maturityTag: "production_proven",
+            noveltyScore: 5,
+            transferabilityScore: 5,
+            consensusCount: 2,
+            problemStatement: "High-contention shared state stalls worker threads.",
+            naiveApproach: "Single global Mutex<VecDeque<T>>.",
+            repoApproach: "Choose between SPSC/MPSC lock-free ring buffer or 64-way sharded mutexes.",
+            transferableRule: "Use lock-free ring buffers for FIFO streams and sharded locks for random-key lookups.",
+            tradeOffs: ["Ring buffers have fixed capacity; sharded maps require power-of-two shards."],
+            whenToApply: ["Multi-core worker pipelines with >8 threads."],
+            antiTriggers: ["Single-threaded event loops."],
+            snippetRefs: [
+              { sourceSkillId: "skill-a", patternId: "ring-buffer", citationIndex: 0 },
+              { sourceSkillId: "skill-b", patternId: "sharded-map", citationIndex: 0 },
+            ],
+          },
+        ],
+      };
+
+      const compiled = compileMergedPlaybook({
+        loadedSkills,
+        synthesis,
+        outputSlug: "unified-systems",
+        maxPatterns: 10,
+      });
+
+      // Mixed verified/ungrounded inputs must yield an explicitly unverified output
+      expect(compiled.compiledPatterns.length).toBe(1);
+      expect(compiled.groundingMode).toBe("ungrounded_notes");
+      expect(compiled.skillMd).toContain(
+        "- **Evidence**: `ungrounded_notes` (snippets not verified against disk)",
+      );
+      expect(countTokens(compiled.skillMd)).toBeLessThanOrEqual(1200);
     } finally {
       rmSync(parent, { recursive: true, force: true });
     }

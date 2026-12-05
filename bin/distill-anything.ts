@@ -445,7 +445,7 @@ function writeMergedArtifacts(
       },
     },
     outputPath: outSkillDir,
-    groundingMode: "verified_disk",
+    groundingMode: merged.groundingMode,
     totalCandidatesExtracted: totalCandidates,
     groundingFailures: 0,
     patternsKept: merged.compiledPatterns.length,
