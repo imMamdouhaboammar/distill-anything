@@ -194,6 +194,7 @@ describe("distill from-findings", () => {
         groundingVerified: false,
         blindBaselineSummary: "Baseline",
         audit: {
+          status: "evaluated",
           noveltyScore: 4,
           transferabilityScore: 4,
           antiTriggerQuality: "strict",

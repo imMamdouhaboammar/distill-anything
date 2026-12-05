@@ -52,6 +52,7 @@ export const DistillReportSchema = z.object({
   outputPath: z.string(),
   groundingMode: GroundingModeSchema.optional(),
   minNovelty: z.number().int().min(1).max(5).optional(),
+  noveltyGateSkipped: z.boolean().optional(),
   totalCandidatesExtracted: z.number().int().nonnegative(),
   groundingFailures: z.number().int().nonnegative(),
   patternsKept: z.number().int().nonnegative(),

@@ -27,7 +27,7 @@ import {
 } from "../src/stages/publish/publisher";
 import { DiscussError, openSkillDiscussion } from "../src/stages/publish/discuss";
 import { runIncrementalUpdate } from "../src/stages/update/incremental";
-import type { VerifiedPattern } from "../src/schemas/novelty";
+import { skippedNoveltyAudit, type EvaluatedNoveltyAudit, type VerifiedPattern } from "../src/schemas/novelty";
 import type { RepoProfile } from "../src/schemas/repo-profile";
 import type { DistillReport, DroppedPatternLog, GroundingMode } from "../src/schemas/report";
 
@@ -575,13 +575,7 @@ async function runNoveltyFilter(params: {
       pattern: p,
       groundingVerified: params.groundingMode === "verified_disk",
       blindBaselineSummary: "Skipped via --skip-novelty",
-      audit: {
-        noveltyScore: 4,
-        transferabilityScore: 4,
-        antiTriggerQuality: "adequate" as const,
-        verdict: "keep" as const,
-        reasoning: "Novelty gate bypassed via --skip-novelty.",
-      },
+      audit: skippedNoveltyAudit(),
     }));
     return { kept, dropped: [...params.mined.droppedByGrounder] };
   }
@@ -616,6 +610,7 @@ function writeDistillReport(params: {
   budget: BudgetLedger;
   skillIndexTokens: number;
   partialOverlapPatterns?: DistillReport["partialOverlapPatterns"];
+  noveltyGateSkipped?: boolean;
 }): DistillReport {
   const report: DistillReport = {
     version: "1.0",
@@ -635,6 +630,9 @@ function writeDistillReport(params: {
   };
   if (params.partialOverlapPatterns && params.partialOverlapPatterns.length > 0) {
     report.partialOverlapPatterns = params.partialOverlapPatterns;
+  }
+  if (params.noveltyGateSkipped) {
+    report.noveltyGateSkipped = true;
   }
   writeFileSync(join(params.outSkillDir, "distill-report.json"), JSON.stringify(report, null, 2));
   return report;
@@ -754,7 +752,10 @@ function compileAndWriteSkill(params: {
   writeFileSync(join(params.outSkillDir, "SKILL.md"), skillMd);
 
   const partialOverlapPatterns = params.kept
-    .filter((vp) => vp.audit.noveltyScore === 3)
+    .filter(
+      (vp): vp is VerifiedPattern & { audit: EvaluatedNoveltyAudit } =>
+        vp.audit.status === "evaluated" && vp.audit.noveltyScore === 3,
+    )
     .map((vp) => ({
       patternId: vp.pattern.id,
       title: vp.pattern.title,
@@ -774,6 +775,7 @@ function compileAndWriteSkill(params: {
     budget: params.budget,
     skillIndexTokens,
     partialOverlapPatterns,
+    noveltyGateSkipped: params.options.skipNovelty,
   });
 }
 

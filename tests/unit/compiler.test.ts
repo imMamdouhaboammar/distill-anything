@@ -35,6 +35,7 @@ function makeVerifiedPattern(idx: number, longSnippet = false): VerifiedPattern 
     groundingVerified: true,
     blindBaselineSummary: "Baseline uses standard async queue.",
     audit: {
+      status: "evaluated",
       noveltyScore: 5,
       transferabilityScore: 4,
       antiTriggerQuality: "strict",

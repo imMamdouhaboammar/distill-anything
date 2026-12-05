@@ -151,6 +151,7 @@ describe("attribution, owner mentions, and GitHub Discussions", () => {
         groundingVerified: true,
         blindBaselineSummary: "Baseline suggested standard futures without budgeting.",
         audit: {
+          status: "evaluated",
           noveltyScore: 5,
           transferabilityScore: 5,
           antiTriggerQuality: "strict",

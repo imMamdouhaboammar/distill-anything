@@ -171,6 +171,7 @@ describe("Sprint Regression Tests", () => {
       groundingVerified: true,
       blindBaselineSummary: "Baseline summary",
       audit: {
+        status: "evaluated",
         noveltyScore: 4,
         transferabilityScore: 4,
         antiTriggerQuality: "strict",

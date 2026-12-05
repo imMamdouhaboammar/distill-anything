@@ -80,7 +80,9 @@ export class Reporter {
     console.log(`\n=== distill-anything complete ===`);
     console.log(`Output:      ${report.outputPath}`);
     console.log(`Candidates:  ${report.totalCandidatesExtracted} extracted, ${report.groundingFailures} failed grounding`);
-    console.log(`Kept:        ${report.patternsKept} verified patterns`);
+    console.log(
+      `Kept:        ${report.patternsKept} ${report.noveltyGateSkipped ? "patterns (novelty audit skipped — not evaluated)" : "verified patterns"}`,
+    );
     console.log(`SKILL.md:    ${report.skillIndexTokens} / 1,200 tokens`);
     console.log(`Total Cost:  $${report.totalCostUsd.toFixed(4)}`);
   }

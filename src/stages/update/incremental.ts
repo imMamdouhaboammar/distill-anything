@@ -7,7 +7,7 @@ import { callStructuredLlm } from "../../core/llm";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { countTokens, formatNumberedLines, truncateToTokens } from "../../core/tokens";
 import { CandidatePatternSchema, type CandidatePattern } from "../../schemas/pattern";
-import type { VerifiedPattern } from "../../schemas/novelty";
+import { skippedNoveltyAudit, type VerifiedPattern } from "../../schemas/novelty";
 import type { RepoProfile } from "../../schemas/repo-profile";
 import { DistillReportSchema, type DistillReport, type UpdateHistoryEntry } from "../../schemas/report";
 import { groundCandidatePatterns } from "../03-miner/grounder";
@@ -186,8 +186,18 @@ function loadExistingPatterns(patternsDir: string): ExistingPatternRecord[] {
     const evidenceRaw = rawMarkdown.match(/^-\s+\*\*Evidence\*\*:\s+`([^`]+)`/m)?.[1];
     const evidenceStatus = evidenceRaw === "inferred_from_code" ? "inferred_from_code" : "seen_explicit";
     const auditMatch = rawMarkdown.match(/^-\s+\*\*Novelty Audit\*\*:\s+`(\d+)\/5`\s+\(Transferability:\s+`(\d+)\/5`\)/m);
-    const noveltyScore = auditMatch?.[1] ? Number(auditMatch[1]) : 4;
-    const transferabilityScore = auditMatch?.[2] ? Number(auditMatch[2]) : 4;
+    // Only a numeric audit line proves evaluation; anything else (explicit
+    // "not evaluated" marker or a missing line) is a skipped audit — never invent scores.
+    const audit: VerifiedPattern["audit"] = auditMatch?.[1]
+      ? {
+          status: "evaluated",
+          noveltyScore: Number(auditMatch[1]),
+          transferabilityScore: auditMatch[2] ? Number(auditMatch[2]) : 4,
+          antiTriggerQuality: "adequate",
+          verdict: "keep",
+          reasoning: "Previously verified pattern.",
+        }
+      : skippedNoveltyAudit();
 
     const citedFiles: string[] = [];
     const citations: CandidatePattern["citations"] = [];
@@ -233,14 +243,9 @@ function loadExistingPatterns(patternsDir: string): ExistingPatternRecord[] {
         citations: citations.length > 0 ? citations : [{ filePath: "src/index.ts", startLine: 1, endLine: 1, verbatimSnippet: "placeholder" }],
       },
       groundingVerified: true,
-      blindBaselineSummary: "Preserved from prior verified distillation.",
-      audit: {
-        noveltyScore,
-        transferabilityScore,
-        antiTriggerQuality: "adequate",
-        verdict: "keep",
-        reasoning: "Previously verified pattern.",
-      },
+      blindBaselineSummary:
+        audit.status === "skipped" ? "Skipped via --skip-novelty" : "Preserved from prior verified distillation.",
+      audit,
     };
 
     records.push({
@@ -337,13 +342,7 @@ export async function applyIncrementalDecisions(params: {
         pattern: p,
         groundingVerified: true,
         blindBaselineSummary: "Skipped via --skip-novelty",
-        audit: {
-          noveltyScore: 4,
-          transferabilityScore: 4,
-          antiTriggerQuality: "adequate",
-          verdict: "keep",
-          reasoning: "Novelty gate bypassed via --skip-novelty.",
-        },
+        audit: skippedNoveltyAudit(),
       }));
     } else if (grounded.groundedPatterns.length > 0) {
       const novelty = await runNoveltyGate({
@@ -411,6 +410,13 @@ export async function applyIncrementalDecisions(params: {
     skillIndexTokens,
     updateHistory: [...(params.report.updateHistory ?? []), historyEntry],
   };
+  // The report flag mirrors the audits actually present in the output: set when
+  // any kept pattern was never evaluated, cleared once none remain.
+  if (finalPatterns.some((f) => f.vp.audit.status === "skipped")) {
+    updatedReport.noveltyGateSkipped = true;
+  } else {
+    delete updatedReport.noveltyGateSkipped;
+  }
 
   writeFileSync(join(params.outSkillDir, "distill-report.json"), JSON.stringify(updatedReport, null, 2));
   return { promoted, added, deprecated, report: updatedReport };

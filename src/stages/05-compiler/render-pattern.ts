@@ -47,10 +47,14 @@ function formatPatternMarkdown(
     `- **Category**: \`${pattern.category}\``,
     `- **Maturity**: \`${pattern.maturityTag}\``,
     `- **Evidence**: \`${pattern.evidenceStatus}\``,
-    `- **Novelty Audit**: \`${audit.noveltyScore}/5\` (Transferability: \`${audit.transferabilityScore}/5\`)`,
-    ...(audit.noveltyScore === 3
-      ? ["- **Note**: Partial Baseline Overlap (3/5) — retained under min-novelty=3; verify value against your target model"]
-      : []),
+    ...(audit.status === "skipped"
+      ? ["- **Novelty Audit**: `not evaluated` (novelty gate skipped via --skip-novelty)"]
+      : [
+          `- **Novelty Audit**: \`${audit.noveltyScore}/5\` (Transferability: \`${audit.transferabilityScore}/5\`)`,
+          ...(audit.noveltyScore === 3
+            ? ["- **Note**: Partial Baseline Overlap (3/5) — retained under min-novelty=3; verify value against your target model"]
+            : []),
+        ]),
     "",
     "## Problem",
     pattern.problemStatement,

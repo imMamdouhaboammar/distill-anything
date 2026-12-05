@@ -110,6 +110,7 @@ void launch(float* out, const float* in, cudaStream_t stream) {
         groundingVerified: true,
         blindBaselineSummary: "Baseline",
         audit: {
+          status: "evaluated",
           noveltyScore: 4,
           transferabilityScore: 4,
           antiTriggerQuality: "strict",

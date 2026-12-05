@@ -46,6 +46,7 @@ function makeVerifiedPattern(noveltyScore: number): VerifiedPattern {
     groundingVerified: true,
     blindBaselineSummary: "Standard baseline uses Promise.all.",
     audit: {
+      status: "evaluated",
       noveltyScore,
       transferabilityScore: 4,
       antiTriggerQuality: "adequate",

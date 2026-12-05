@@ -142,8 +142,11 @@ export function parsePatternMarkdown(
   const category = PatternCategorySchema.parse(categoryRaw ?? "architecture");
   const maturityTag = MaturityTagSchema.parse(maturityRaw ?? "production_proven");
   const evidenceStatus = evidenceRaw === "inferred_from_code" ? "inferred_from_code" : "seen_explicit";
-  const noveltyScore = auditMatch?.[1] ? Number(auditMatch[1]) : 4;
-  const transferabilityScore = auditMatch?.[2] ? Number(auditMatch[2]) : 4;
+  // Only a numeric audit line proves evaluation; anything else (explicit
+  // "not evaluated" marker or a missing line) is a skipped audit with no scores.
+  const noveltyAuditStatus = auditMatch?.[1] ? "evaluated" : "skipped";
+  const noveltyScore = auditMatch?.[1] ? Number(auditMatch[1]) : null;
+  const transferabilityScore = auditMatch?.[2] ? Number(auditMatch[2]) : null;
 
   const problemStatement = extractSection(md, "Problem");
   const naiveApproach = extractSection(md, "Default Approach (And Why It Breaks)");
@@ -202,6 +205,7 @@ export function parsePatternMarkdown(
     category,
     maturityTag,
     evidenceStatus,
+    noveltyAuditStatus,
     noveltyScore,
     transferabilityScore,
     problemStatement: problemStatement || title,
@@ -652,6 +656,7 @@ export async function mergeSkills(params: {
       title: p.title,
       category: p.category,
       maturityTag: p.maturityTag,
+      noveltyAuditStatus: p.noveltyAuditStatus,
       noveltyScore: p.noveltyScore,
       transferabilityScore: p.transferabilityScore,
       problemStatement: p.problemStatement,

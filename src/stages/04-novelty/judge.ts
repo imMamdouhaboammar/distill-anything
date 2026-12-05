@@ -97,7 +97,7 @@ export async function runNoveltyGate(params: {
         pattern: ev.pattern,
         groundingVerified: true,
         blindBaselineSummary: ev.blindBaseline,
-        audit: ev.audit,
+        audit: { ...ev.audit, status: "evaluated" },
       });
     } else {
       dropped.push({
