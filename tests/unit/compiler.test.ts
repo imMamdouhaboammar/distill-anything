@@ -88,4 +88,37 @@ describe("Skill Compiler hard token caps", () => {
     expect(tokenCount).toBeLessThanOrEqual(900);
     expect(markdown).toContain("## Verified Source Evidence");
   });
+
+  it("enforces pattern cap when prose list fields contain thousands of words", () => {
+    const longText = (seed: string, words: number) =>
+      Array.from({ length: words }, (_, i) => `${seed}${i}`).join(" ");
+    const vp = makeVerifiedPattern(2);
+    vp.pattern.tradeOffs = [longText("tradeoff", 3000), "More complex debugging when invariants fail"];
+    vp.pattern.whenToApply = [longText("trigger", 1500)];
+    vp.pattern.antiTriggers = [longText("antitrigger", 1500), "Do not apply when concurrency is low"];
+    const { markdown, tokenCount } = renderPatternFile(vp, "typescript");
+    expect(tokenCount).toBeLessThanOrEqual(900);
+    expect(markdown).toContain("## Trade-Offs");
+    expect(markdown).toContain("## Anti-Triggers (Do NOT Apply When)");
+  });
+
+  it("enforces SKILL.md <= 1,200 tokens when operating constraints are huge", () => {
+    const longConstraint = (seed: string) =>
+      Array.from({ length: 800 }, (_, i) => `${seed}${i}`).join(" ");
+    const patterns = Array.from({ length: 12 }, (_, i) => makeVerifiedPattern(i + 1));
+    const { markdown, tokenCount } = renderSkillIndex({
+      profile: mockProfile,
+      operatingConstraints: [
+        longConstraint("latency"),
+        longConstraint("throughput"),
+        longConstraint("memory"),
+        longConstraint("durability"),
+        longConstraint("security"),
+      ],
+      patterns,
+    });
+    expect(tokenCount).toBeLessThanOrEqual(1200);
+    expect(markdown).toContain("## Pattern Decision Table");
+    expect(markdown).toContain("Operating Context");
+  });
 });

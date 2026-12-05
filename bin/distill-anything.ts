@@ -736,13 +736,12 @@ function compileAndWriteSkill(params: {
   dropped: DroppedPatternLog[];
   budget: BudgetLedger;
 }): DistillReport {
-  const patternsDir = join(params.outSkillDir, "references/patterns");
-  mkdirSync(patternsDir, { recursive: true });
-  params.kept.forEach((vp, idx) => {
-    const filename = `${String(idx + 1).padStart(2, "0")}-${vp.pattern.id}.md`;
-    const { markdown } = renderPatternFile(vp, params.profile.primaryLanguage);
-    writeFileSync(join(patternsDir, filename), markdown);
-  });
+  // Render every artifact before writing any of them: the renderers throw on
+  // cap overflow, so an oversize failure leaves no partial skill on disk.
+  const renderedPatterns = params.kept.map((vp, idx) => ({
+    filename: `${String(idx + 1).padStart(2, "0")}-${vp.pattern.id}.md`,
+    markdown: renderPatternFile(vp, params.profile.primaryLanguage).markdown,
+  }));
 
   const { markdown: skillMd, tokenCount: skillIndexTokens } = renderSkillIndex({
     profile: params.profile,
@@ -751,6 +750,12 @@ function compileAndWriteSkill(params: {
     unverified: params.options.skipNovelty,
     groundingMode: params.groundingMode,
   });
+
+  const patternsDir = join(params.outSkillDir, "references/patterns");
+  mkdirSync(patternsDir, { recursive: true });
+  for (const rendered of renderedPatterns) {
+    writeFileSync(join(patternsDir, rendered.filename), rendered.markdown);
+  }
   writeFileSync(join(params.outSkillDir, "SKILL.md"), skillMd);
 
   const partialOverlapPatterns = params.kept

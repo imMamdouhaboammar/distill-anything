@@ -17,12 +17,13 @@ function buildSkillMarkdown(params: {
   operatingConstraints: string[];
   patterns: VerifiedPattern[];
   maxCellWords?: number;
+  maxConstraintWords?: number;
   includeQuickRules: boolean;
   quickRulesLimit?: number;
   unverified?: boolean;
   groundingMode?: GroundingMode;
 }): string {
-  const { profile, operatingConstraints, patterns, maxCellWords, includeQuickRules, quickRulesLimit, unverified, groundingMode } = params;
+  const { profile, operatingConstraints, patterns, maxCellWords, maxConstraintWords, includeQuickRules, quickRulesLimit, unverified, groundingMode } = params;
   const topCategories = Array.from(new Set(patterns.map((p) => p.pattern.category))).slice(0, 3).join(", ");
   const constraintsSummary = limitWords(operatingConstraints[0] ?? "high reliability or performance is required", 16);
 
@@ -51,7 +52,10 @@ function buildSkillMarkdown(params: {
     ...(groundingMode === "ungrounded_notes"
       ? ["- **Evidence**: `ungrounded_notes` (snippets not verified against disk)"]
       : []),
-    `- **Operating Context**: ${operatingConstraints.join("; ")}`,
+    `- **Operating Context**: ${(maxConstraintWords !== undefined
+      ? operatingConstraints.map((c) => limitWords(c, maxConstraintWords))
+      : operatingConstraints
+    ).join("; ")}`,
     "",
     "## Pattern Decision Table",
     "Load a pattern file from `references/patterns/` ONLY when the trigger condition matches your current task AND no anti-trigger applies. This playbook is additive guidance: if a task falls outside these patterns or triggers an anti-trigger, proceed normally using standard engineering practices.",
@@ -128,5 +132,23 @@ export function renderSkillIndex(params: {
     }
   }
 
-  return { markdown, tokenCount: countTokens(markdown) };
+  // Pass 4: The operating context is emitted unabridged above and the schema
+  // places no length bound on constraint strings, so word-limit each one.
+  for (const words of [32, 20, 12]) {
+    markdown = buildSkillMarkdown({
+      ...params,
+      maxCellWords: 8,
+      maxConstraintWords: words,
+      includeQuickRules: false,
+    });
+    const tokens = countTokens(markdown);
+    if (tokens <= SKILL_INDEX_HARD_CAP) {
+      return { markdown, tokenCount: tokens };
+    }
+  }
+
+  throw new Error(
+    `SKILL.md for "${params.profile.skillSlug}" cannot be rendered within the ${SKILL_INDEX_HARD_CAP}-token hard cap ` +
+      `even after maximum deterministic compression (${countTokens(markdown)} tokens); refusing to emit a nonconforming artifact.`,
+  );
 }

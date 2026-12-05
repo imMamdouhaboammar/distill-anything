@@ -1,6 +1,6 @@
 import { extname } from "node:path";
 import type { VerifiedPattern } from "../../schemas/novelty";
-import { countTokens } from "../../core/tokens";
+import { countTokens, truncateToTokens } from "../../core/tokens";
 
 const PATTERN_HARD_CAP = 900;
 
@@ -35,10 +35,18 @@ function inferFenceLanguage(filePath: string, fallback: string): string {
   return EXT_TO_FENCE[extname(filePath).toLowerCase()] ?? fallback;
 }
 
+function limitWords(text: string, maxWords: number): string {
+  const words = text.replace(/\s+/g, " ").trim().split(" ");
+  if (words.length <= maxWords) return words.join(" ");
+  return `${words.slice(0, maxWords).join(" ")}…`;
+}
+
 function formatPatternMarkdown(
   vp: VerifiedPattern,
   primaryLanguage: string,
   snippetMaxLines?: number,
+  listWordLimit?: number,
+  snippetMaxTokens?: number,
 ): string {
   const { pattern, audit } = vp;
   const lines: string[] = [
@@ -78,6 +86,13 @@ function formatPatternMarkdown(
         condensedNote = " *(excerpt condensed)*";
       }
     }
+    if (snippetMaxTokens !== undefined) {
+      const truncated = truncateToTokens(snippet, snippetMaxTokens);
+      if (truncated.truncated) {
+        snippet = truncated.text;
+        condensedNote = " *(excerpt condensed)*";
+      }
+    }
 
     const fenceLang = inferFenceLanguage(c.filePath, primaryLanguage);
     lines.push(
@@ -89,14 +104,17 @@ function formatPatternMarkdown(
     );
   }
 
+  const listText = (text: string): string =>
+    listWordLimit !== undefined ? limitWords(text, listWordLimit) : text;
+
   lines.push("## Trade-Offs", "");
-  for (const t of pattern.tradeOffs) lines.push(`* ${t}`);
+  for (const t of pattern.tradeOffs) lines.push(`* ${listText(t)}`);
 
   lines.push("", "## When to Apply", "");
-  for (const w of pattern.whenToApply) lines.push(`* ${w}`);
+  for (const w of pattern.whenToApply) lines.push(`* ${listText(w)}`);
 
   lines.push("", "## Anti-Triggers (Do NOT Apply When)", "");
-  for (const a of pattern.antiTriggers) lines.push(`* ${a}`);
+  for (const a of pattern.antiTriggers) lines.push(`* ${listText(a)}`);
 
   return `${lines.join("\n")}\n`;
 }
@@ -120,5 +138,26 @@ export function renderPatternFile(
     }
   }
 
-  return { markdown, tokenCount: tokens };
+  // Prose fallback: schema places no length bound on tradeOffs/whenToApply/
+  // antiTriggers entries, so word-limit them (and finally the snippets
+  // themselves) until the cap holds. Entries are truncated, never dropped,
+  // so every section and citation stays present.
+  const prosePasses: Array<{ listWordLimit: number; snippetMaxTokens?: number }> = [
+    { listWordLimit: 30 },
+    { listWordLimit: 18 },
+    { listWordLimit: 10, snippetMaxTokens: 200 },
+    { listWordLimit: 6, snippetMaxTokens: 100 },
+  ];
+  for (const pass of prosePasses) {
+    markdown = formatPatternMarkdown(vp, primaryLanguage, 4, pass.listWordLimit, pass.snippetMaxTokens);
+    tokens = countTokens(markdown);
+    if (tokens <= PATTERN_HARD_CAP) {
+      return { markdown, tokenCount: tokens };
+    }
+  }
+
+  throw new Error(
+    `Pattern "${vp.pattern.id}" cannot be rendered within the ${PATTERN_HARD_CAP}-token hard cap ` +
+      `even after maximum deterministic compression (${tokens} tokens); refusing to emit a nonconforming artifact.`,
+  );
 }
