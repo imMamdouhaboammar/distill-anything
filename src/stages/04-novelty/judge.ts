@@ -15,26 +15,42 @@ export function passesNoveltyThreshold(audit: NoveltyJudgeOutput, minNovelty = 4
   );
 }
 
-async function runWithConcurrency<T, R>(
+export async function runWithConcurrency<T, R>(
   items: T[],
   limit: number,
   worker: (item: T) => Promise<R>,
 ): Promise<R[]> {
   const results: R[] = new Array(items.length);
   let nextIdx = 0;
+  // Shared stop flag: the first failure stops siblings from dequeuing new
+  // (paid) work; in-flight workers settle before the error is surfaced.
+  let stopped = false;
+  let firstFailure: unknown;
 
   async function runNext(): Promise<void> {
-    while (nextIdx < items.length) {
+    while (!stopped && nextIdx < items.length) {
       const idx = nextIdx++;
       const item = items[idx];
-      if (item !== undefined) {
+      if (item === undefined) {
+        continue;
+      }
+      try {
         results[idx] = await worker(item);
+      } catch (err) {
+        if (!stopped) {
+          stopped = true;
+          firstFailure = err;
+        }
+        return;
       }
     }
   }
 
   const runners = Array.from({ length: Math.min(limit, items.length) }, () => runNext());
   await Promise.all(runners);
+  if (stopped) {
+    throw firstFailure;
+  }
   return results;
 }
 
