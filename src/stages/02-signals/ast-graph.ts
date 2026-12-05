@@ -244,10 +244,26 @@ function buildWorkspaceContext(knownPaths: Set<string>, analysisRoot?: string): 
   return { knownPaths, pythonModuleMap, tsPathAliases, tsWorkspacePackages, goModuleName, goDirToFile };
 }
 
+// NodeNext extension substitution: an explicit JS extension in an import
+// specifier maps to the corresponding TypeScript source extension.
+const TS_EXTENSION_SUBSTITUTIONS: Record<string, string[]> = {
+  ".js": [".ts", ".tsx"],
+  ".jsx": [".tsx"],
+  ".mjs": [".mts"],
+  ".cjs": [".cts"],
+};
+
 function probeTsCandidates(base: string, knownPaths: Set<string>): string | null {
   const clean = normalize(base).replace(/\\/g, "/");
-  for (const c of [
-    clean,
+  const candidates: string[] = [clean];
+  for (const [jsExt, tsExts] of Object.entries(TS_EXTENSION_SUBSTITUTIONS)) {
+    if (clean.endsWith(jsExt)) {
+      const stem = clean.slice(0, -jsExt.length);
+      for (const tsExt of tsExts) candidates.push(`${stem}${tsExt}`);
+      break;
+    }
+  }
+  candidates.push(
     `${clean}.ts`,
     `${clean}.tsx`,
     `${clean}.js`,
@@ -255,7 +271,8 @@ function probeTsCandidates(base: string, knownPaths: Set<string>): string | null
     `${clean}/index.ts`,
     `${clean}/index.tsx`,
     `${clean}/index.js`,
-  ]) {
+  );
+  for (const c of candidates) {
     if (knownPaths.has(c)) return c;
   }
   return null;
