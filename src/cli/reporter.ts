@@ -26,6 +26,7 @@ export class Reporter {
         JSON.stringify(
           {
             dryRun: true,
+            estimateModel: minerModel,
             profile: bundle.profile,
             totalTokens: bundle.totalTokens,
             filesIncluded: bundle.files.length,
