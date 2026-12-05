@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { parseCliArgs } from "../../src/cli/args";
 import {
+  PublishError,
   publishSkillToAwesomeRepo,
   resolvePublishRepoUrl,
   resolvePublishSettings,
@@ -15,6 +16,29 @@ function runGit(args: string[], cwd: string): void {
   if (res.status !== 0) {
     throw new Error(`git ${args.join(" ")} failed: ${res.stderr}`);
   }
+}
+
+function gitBare(bareRepo: string, args: string[]): string {
+  const res = spawnSync("git", ["--git-dir", bareRepo, ...args], { encoding: "utf8" });
+  if (res.status !== 0) {
+    throw new Error(`git --git-dir ${bareRepo} ${args.join(" ")} failed: ${res.stderr}`);
+  }
+  return (res.stdout ?? "").trim();
+}
+
+function seedBareRepo(sandbox: string): string {
+  const bareRepo = join(sandbox, "awesome.git");
+  const seedRepo = join(sandbox, "seed");
+  mkdirSync(bareRepo, { recursive: true });
+  runGit(["init", "--bare", "--initial-branch=main"], bareRepo);
+  runGit(["clone", bareRepo, seedRepo], sandbox);
+  runGit(["config", "user.name", "Test"], seedRepo);
+  runGit(["config", "user.email", "test@example.com"], seedRepo);
+  writeFileSync(join(seedRepo, "README.md"), "# Seed\n");
+  runGit(["add", "-A"], seedRepo);
+  runGit(["commit", "-m", "init"], seedRepo);
+  runGit(["push", "-u", "origin", "main"], seedRepo);
+  return bareRepo;
 }
 
 function createSampleSkill(dir: string, slug: string, category: string, language: string): void {
@@ -224,6 +248,75 @@ describe("publish stage and CLI wiring", () => {
         expect(readme).toContain("alpha-engine");
         expect(readme).toContain("beta-queue");
       }
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+});
+
+describe("publish branch handling", () => {
+  test("fails explicitly without pushing when the requested branch does not exist", () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "distill-pub-branch-"));
+    try {
+      const bareRepo = seedBareRepo(sandbox);
+      const refsBefore = gitBare(bareRepo, ["for-each-ref", "--format=%(refname)"]);
+
+      const skill = join(sandbox, "skill-a");
+      createSampleSkill(skill, "alpha-engine", "concurrency", "rust");
+
+      let caught: unknown;
+      try {
+        publishSkillToAwesomeRepo({
+          skillDir: skill,
+          repo: bareRepo,
+          branch: "missing-branch",
+          workDir: join(sandbox, "cache"),
+        });
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(PublishError);
+      expect((caught as Error).message).toContain("missing-branch");
+
+      // No push happened: the remote gained no new ref.
+      const refsAfter = gitBare(bareRepo, ["for-each-ref", "--format=%(refname)"]);
+      expect(refsAfter).toBe(refsBefore);
+      expect(refsAfter).not.toContain("missing-branch");
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  test("uses an existing non-default branch as the base", () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "distill-pub-branch-"));
+    try {
+      const bareRepo = seedBareRepo(sandbox);
+      const seedRepo = join(sandbox, "seed");
+      runGit(["checkout", "-b", "feature"], seedRepo);
+      writeFileSync(join(seedRepo, "MARKER.md"), "feature base\n");
+      runGit(["add", "-A"], seedRepo);
+      runGit(["commit", "-m", "feature base"], seedRepo);
+      runGit(["push", "origin", "feature"], seedRepo);
+      const mainBefore = gitBare(bareRepo, ["rev-parse", "main"]);
+
+      const skill = join(sandbox, "skill-a");
+      createSampleSkill(skill, "alpha-engine", "concurrency", "rust");
+
+      const res = publishSkillToAwesomeRepo({
+        skillDir: skill,
+        repo: bareRepo,
+        branch: "feature",
+        workDir: join(sandbox, "cache"),
+      });
+      expect(res.status).toBe("published");
+      expect(res.branch).toBe("feature");
+
+      // The publish commit sits on top of the feature base, not main.
+      const featureTree = gitBare(bareRepo, ["ls-tree", "-r", "--name-only", "feature"]);
+      expect(featureTree).toContain("MARKER.md");
+      expect(featureTree).toContain("skills/alpha-engine/SKILL.md");
+      // main was not touched.
+      expect(gitBare(bareRepo, ["rev-parse", "main"])).toBe(mainBefore);
     } finally {
       rmSync(sandbox, { recursive: true, force: true });
     }

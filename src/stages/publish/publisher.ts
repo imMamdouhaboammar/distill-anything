@@ -110,10 +110,12 @@ function ensureWorkTree(repoUrl: string, branch: string, workDir: string): void 
   mkdirSync(workDir, { recursive: true });
   const clone = runGit(["clone", "--depth", "1", "--branch", branch, repoUrl, workDir], workDir);
   if (clone.status !== 0) {
-    const fallback = runGit(["clone", repoUrl, workDir], workDir);
-    if (fallback.status !== 0) {
-      throw new PublishError(`Failed to clone ${repoUrl}: ${clone.stderr || fallback.stderr}`);
-    }
+    // Fail closed: never substitute the default branch for the requested one,
+    // or the push would create the requested branch from the wrong base.
+    rmSync(workDir, { recursive: true, force: true });
+    throw new PublishError(
+      `Failed to clone branch "${branch}" from ${repoUrl}: ${clone.stderr}`,
+    );
   }
 }
 
