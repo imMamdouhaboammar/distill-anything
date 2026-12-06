@@ -17,7 +17,12 @@ import {
   type MergeSynthesisOutput,
   type SnippetRef,
 } from "../../schemas/merge";
-import { DistillReportSchema, type DistillReport, type DroppedPatternLog } from "../../schemas/report";
+import {
+  DistillReportSchema,
+  type DistillReport,
+  type DroppedPatternLog,
+  type GroundingMode,
+} from "../../schemas/report";
 import { PatternCategorySchema, MaturityTagSchema } from "../../schemas/pattern";
 import type { RepoProfile } from "../../schemas/repo-profile";
 
@@ -29,6 +34,13 @@ export class MergeInputError extends Error {
     super(message);
     this.name = "MergeInputError";
   }
+}
+
+/** Merged output is disk-verified only when every input is; one ungrounded input taints the merge. */
+export function resolveMergedGroundingMode(loadedSkills: LoadedSkill[]): GroundingMode {
+  return loadedSkills.some((s) => s.report.groundingMode === "ungrounded_notes")
+    ? "ungrounded_notes"
+    : "verified_disk";
 }
 
 function isSkillDir(dir: string): boolean {
@@ -448,11 +460,12 @@ function buildMergedSkillMd(params: {
   loadedSkills: LoadedSkill[];
   operatingConstraints: string[];
   patterns: CompiledMergedPattern[];
+  groundingMode: GroundingMode;
   maxCellWords?: number;
   includeQuickRules: boolean;
   quickRulesLimit?: number;
 }): string {
-  const { outputSlug, loadedSkills, operatingConstraints, patterns, maxCellWords, includeQuickRules, quickRulesLimit } =
+  const { outputSlug, loadedSkills, operatingConstraints, patterns, groundingMode, maxCellWords, includeQuickRules, quickRulesLimit } =
     params;
 
   const sourceList = loadedSkills
@@ -475,6 +488,9 @@ function buildMergedSkillMd(params: {
     "",
     `- **Synthesized From (${loadedSkills.length} repos)**: ${sourceList}`,
     ...(ownerMentions.length > 0 ? [`- **Source Credits**: ${ownerMentions.join(", ")}`] : []),
+    ...(groundingMode === "ungrounded_notes"
+      ? ["- **Evidence**: `ungrounded_notes` (snippets not verified against disk)"]
+      : []),
     `- **Operating Context**: ${operatingConstraints.join("; ")}`,
     "",
     "## Pattern Decision Table (Grouped by Category)",
@@ -533,7 +549,9 @@ export function compileMergedPlaybook(params: {
   droppedPatterns: DroppedPatternLog[];
   skillMd: string;
   skillIndexTokens: number;
+  groundingMode: GroundingMode;
 } {
+  const groundingMode = resolveMergedGroundingMode(params.loadedSkills);
   const effectiveMax = Math.min(Math.max(1, params.maxPatterns), 15);
   const patternIndex = new Map<string, LoadedSkillPattern>();
   for (const skill of params.loadedSkills) {
@@ -617,6 +635,7 @@ export function compileMergedPlaybook(params: {
     loadedSkills: params.loadedSkills,
     operatingConstraints: params.synthesis.operatingConstraints,
     patterns: compiledPatterns,
+    groundingMode,
     includeQuickRules: true,
   });
 
@@ -626,6 +645,7 @@ export function compileMergedPlaybook(params: {
       loadedSkills: params.loadedSkills,
       operatingConstraints: params.synthesis.operatingConstraints,
       patterns: compiledPatterns,
+      groundingMode,
       maxCellWords: 16,
       includeQuickRules: true,
     });
@@ -638,6 +658,7 @@ export function compileMergedPlaybook(params: {
         loadedSkills: params.loadedSkills,
         operatingConstraints: params.synthesis.operatingConstraints,
         patterns: compiledPatterns,
+        groundingMode,
         maxCellWords: 14,
         includeQuickRules: limit > 0,
         quickRulesLimit: limit,
@@ -653,6 +674,7 @@ export function compileMergedPlaybook(params: {
         loadedSkills: params.loadedSkills,
         operatingConstraints: params.synthesis.operatingConstraints,
         patterns: compiledPatterns,
+        groundingMode,
         maxCellWords: words,
         includeQuickRules: false,
       });
@@ -665,6 +687,7 @@ export function compileMergedPlaybook(params: {
     droppedPatterns,
     skillMd,
     skillIndexTokens: countTokens(skillMd),
+    groundingMode,
   };
 }
 

@@ -471,7 +471,7 @@ function writeMergedArtifacts(
       maturity: aggregateMergedMaturity(merged.loadedSkills.map((s) => s.report.profile.maturity)),
     },
     outputPath: outSkillDir,
-    groundingMode: "verified_disk",
+    groundingMode: merged.groundingMode,
     totalCandidatesExtracted: totalCandidates,
     groundingFailures: 0,
     patternsKept: merged.compiledPatterns.length,
