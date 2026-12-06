@@ -318,7 +318,9 @@ function resolveSnippetRef(
 ): ResolvedMergedCitation | null {
   const srcPattern = patternIndex.get(`${ref.sourceSkillId}::${ref.patternId}`);
   if (!srcPattern) return null;
-  const cit = srcPattern.citations[ref.citationIndex] ?? srcPattern.citations[0];
+  // An out-of-range index is an invalid reference: reject it (null) instead of
+  // silently substituting a different citation than the one synthesis selected.
+  const cit = srcPattern.citations[ref.citationIndex];
   if (!cit) return null;
   return {
     repoName: srcPattern.sourceRepoName,

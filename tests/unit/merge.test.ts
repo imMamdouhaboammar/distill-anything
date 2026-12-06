@@ -108,6 +108,104 @@ ${p.snippet}
   return skillDir;
 }
 
+function createMultiCitationSkill(
+  parentDir: string,
+  slug: string,
+  repoName: string,
+  commitSha: string,
+  pattern: {
+    id: string;
+    title: string;
+    evidence: Array<{ filePath: string; startLine: number; endLine: number; snippet: string }>;
+  },
+): string {
+  const skillDir = join(parentDir, slug);
+  const patternsDir = join(skillDir, "references", "patterns");
+  mkdirSync(patternsDir, { recursive: true });
+
+  const report: DistillReport = {
+    version: "1.0",
+    tool: "distill-anything",
+    provider: "codex",
+    profile: {
+      source: `https://github.com/org/${repoName}`,
+      repoName,
+      skillSlug: slug,
+      commitSha,
+      subpath: ".",
+      analyzedAt: new Date().toISOString(),
+      primaryLanguage: "rust",
+      languages: [{ language: "rust", fileCount: 10, loc: 1200, sharePercent: 100 }],
+      totalFilesScanned: 10,
+      skippedOversizedFiles: [],
+      maturity: {
+        classification: "production",
+        hasCiWorkflows: true,
+        hasBenchmarks: true,
+        hasStrictTyping: true,
+        testToSourceRatio: 0.5,
+        experimentalMarkersPerKloc: 1.0,
+      },
+    },
+    outputPath: skillDir,
+    groundingMode: "verified_disk",
+    minNovelty: 4,
+    totalCandidatesExtracted: 1,
+    groundingFailures: 0,
+    patternsKept: 1,
+    patternsDropped: [],
+    costs: [],
+    totalCostUsd: 0.05,
+    skillIndexTokens: 400,
+  };
+
+  writeFileSync(join(skillDir, "distill-report.json"), JSON.stringify(report, null, 2));
+  writeFileSync(
+    join(skillDir, "SKILL.md"),
+    `---\nname: ${slug}\ndescription: Test skill\n---\n\n# ${repoName}\n\n## Quick Transferable Rules\n- **${pattern.title}**: Always apply ${pattern.id} for deterministic performance.\n`,
+  );
+
+  const evidenceMd = pattern.evidence
+    .map(
+      (e) =>
+        `**\`${e.filePath}\` (Lines ${e.startLine}–${e.endLine})** · Commit \`${commitSha}\`\n\`\`\`rust\n${e.snippet}\n\`\`\``,
+    )
+    .join("\n\n");
+
+  const md = `# ${pattern.title}
+
+- **Category**: \`concurrency\`
+- **Maturity**: \`production_proven\`
+- **Evidence**: \`seen_explicit\`
+- **Novelty Audit**: \`4/5\` (Transferability: \`4/5\`)
+
+## Problem
+Contention or allocation overhead in ${repoName}.
+
+## Default Approach (And Why It Breaks)
+Standard mutex or heap allocation per request.
+
+## Repository Pattern
+Use ${pattern.id} to eliminate contention.
+
+## Verified Source Evidence
+${evidenceMd}
+
+## Trade-Offs
+* Increases code complexity slightly.
+
+## When to Apply
+* High-throughput hot paths in ${repoName}.
+
+## Anti-Triggers (Do NOT Apply When)
+* Cold initialization paths.
+`;
+  writeFileSync(join(patternsDir, `01-${pattern.id}.md`), md);
+
+  return skillDir;
+}
+
+
 describe("Phase 2: Cross-Repo Skill Synthesis (distill-anything merge)", () => {
   test("parses merge CLI arguments and enforces required --name", () => {
     const parsed = parseCliArgs([
@@ -369,6 +467,117 @@ pub fn push_atomic(&self, v: u64) -> bool { true }
         "Cold initialization paths.",
         "One-off migration scripts.",
       ]);
+    }
+  });
+
+  test("rejects out-of-range citationIndex instead of silently substituting the first citation", () => {
+    const parent = mkdtempSync(join(tmpdir(), "distill-merge-citation-index-"));
+    try {
+      const snippetA0 = "pub fn ring_push(&self, v: u64) -> bool { true }";
+      const snippetB0 = "pub fn shard_idx(key: u64) -> usize { (key as usize) & 63 }";
+      const snippetB1 = "pub fn map_get(&self, key: u64) -> Option<u64> { None }";
+
+      // skill-a: one-citation source; skill-b: two-citation source.
+      createMultiCitationSkill(parent, "skill-a", "repo-a", "aaaa1111", {
+        id: "ring-buffer",
+        title: "Lock-Free Ring Buffer",
+        evidence: [{ filePath: "src/ring.rs", startLine: 10, endLine: 18, snippet: snippetA0 }],
+      });
+      createMultiCitationSkill(parent, "skill-b", "repo-b", "bbbb2222", {
+        id: "sharded-map",
+        title: "Sharded Concurrent Map",
+        evidence: [
+          { filePath: "src/shard.rs", startLine: 20, endLine: 28, snippet: snippetB0 },
+          { filePath: "src/map.rs", startLine: 30, endLine: 40, snippet: snippetB1 },
+        ],
+      });
+      const loadedSkills = loadDistilledSkills([parent]);
+
+      const basePlan = {
+        category: "concurrency" as const,
+        maturityTag: "production_proven" as const,
+        noveltyScore: 4,
+        transferabilityScore: 4,
+        consensusCount: 1,
+        problemStatement: "High-contention shared state stalls worker threads.",
+        naiveApproach: "Single global Mutex.",
+        repoApproach: "Lock-free or sharded structures.",
+        transferableRule: "Prefer partitioned state.",
+        tradeOffs: ["More moving parts."],
+        whenToApply: ["Multi-core worker pipelines."],
+        antiTriggers: ["Single-threaded event loops."],
+      };
+
+      const synthesis: MergeSynthesisOutput = {
+        operatingConstraints: ["High-throughput low-latency systems"],
+        mergedPatterns: [
+          {
+            ...basePlan,
+            id: "invalid-only-ref",
+            title: "Pattern Whose Only Ref Is Out Of Range",
+            // One-citation source, index 5: must be rejected, never resolved to citations[0].
+            snippetRefs: [{ sourceSkillId: "skill-a", patternId: "ring-buffer", citationIndex: 5 }],
+          },
+          {
+            ...basePlan,
+            id: "exact-second-citation",
+            title: "Pattern Using The Second Citation Exactly",
+            // Valid index into a multi-citation source: must resolve to citations[1] exactly.
+            snippetRefs: [{ sourceSkillId: "skill-b", patternId: "sharded-map", citationIndex: 1 }],
+          },
+          {
+            ...basePlan,
+            id: "mixed-valid-and-invalid",
+            title: "Pattern Mixing One Valid And One Invalid Ref",
+            snippetRefs: [
+              { sourceSkillId: "skill-a", patternId: "ring-buffer", citationIndex: 0 },
+              // Two-citation source, index 7: must be dropped, not substituted with citations[0].
+              { sourceSkillId: "skill-b", patternId: "sharded-map", citationIndex: 7 },
+            ],
+            conflictBranches: [
+              {
+                sourceRepo: "repo-b",
+                whenThisWins: "Arbitrary key-value lookups",
+                approach: "Partition state across shards.",
+                snippetRef: { sourceSkillId: "skill-b", patternId: "sharded-map", citationIndex: 9 },
+              },
+            ],
+          },
+        ],
+      };
+
+      const compiled = compileMergedPlaybook({
+        loadedSkills,
+        synthesis,
+        outputSlug: "citation-index-check",
+        maxPatterns: 10,
+      });
+
+      // The pattern whose only ref is invalid is dropped, with the standard reason.
+      expect(compiled.compiledPatterns.map((p) => p.plan.id)).not.toContain("invalid-only-ref");
+      const dropped = compiled.droppedPatterns.find((d) => d.patternId === "invalid-only-ref");
+      expect(dropped?.reason).toBe("No valid disk-grounded snippetRefs resolved.");
+
+      // A valid index into a multi-citation source resolves to the exact requested citation.
+      const exact = compiled.compiledPatterns.find((p) => p.plan.id === "exact-second-citation");
+      expect(exact?.citations.length).toBe(1);
+      expect(exact?.citations[0]?.filePath).toBe("src/map.rs");
+      expect(exact?.citations[0]?.startLine).toBe(30);
+      expect(exact?.citations[0]?.endLine).toBe(40);
+      expect(exact?.markdown).toContain(snippetB1);
+      expect(exact?.markdown).not.toContain(snippetB0);
+
+      // The invalid ref in the mixed pattern is dropped; the first citation is NOT substituted.
+      const mixed = compiled.compiledPatterns.find((p) => p.plan.id === "mixed-valid-and-invalid");
+      expect(mixed?.citations.length).toBe(1);
+      expect(mixed?.citations[0]?.filePath).toBe("src/ring.rs");
+      expect(mixed?.markdown).toContain(snippetA0);
+      expect(mixed?.markdown).not.toContain(snippetB0);
+      expect(mixed?.markdown).not.toContain(snippetB1);
+      // The invalid conflict-branch ref is dropped too.
+      expect(mixed?.conflictBranches.length).toBe(0);
+    } finally {
+      rmSync(parent, { recursive: true, force: true });
     }
   });
 });

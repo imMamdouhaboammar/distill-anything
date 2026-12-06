@@ -1,3 +1,4 @@
+import { relative, sep } from "node:path";
 import type { IngestResult, DiscoveredFile } from "../01-ingest";
 import type { SignalBundle, SignalFile } from "../../schemas/signal-bundle";
 import { countTokens, formatNumberedLines, truncateToTokens } from "../../core/tokens";
@@ -88,6 +89,11 @@ export async function buildSignalBundle(params: {
     analysisRoot: ingest.analysisRoot,
   });
 
+  // Repository-relative analysis subpath ("" when analyzing the repo root)
+  const analysisSubpath = relative(ingest.repoRoot, ingest.analysisRoot)
+    .split(sep)
+    .join("/");
+
   const commits = ingest.isGitRepo
     ? mineHighSignalCommits({
         repoRoot: ingest.repoRoot,
@@ -95,6 +101,7 @@ export async function buildSignalBundle(params: {
         maxCommits,
         tokenBudget: BUCKET_B_BUDGET,
         coreFilePaths: prelimCore.coreFilePaths,
+        subpath: analysisSubpath || undefined,
       })
     : [];
   const commitsTokens = commits.reduce((sum, c) => sum + c.tokenCount, 0);

@@ -376,3 +376,130 @@ describe("git-miner full keyword forms", () => {
     expect(alloc?.score).toBe(2.5);
   });
 });
+
+describe("Git miner monorepo subpath scoping", () => {
+  let monoDir: string;
+
+  beforeAll(() => {
+    monoDir = mkdtempSync(join(tmpdir(), "distill-mono-"));
+    mkdirSync(join(monoDir, "packages/core/src"), { recursive: true });
+    mkdirSync(join(monoDir, "packages/other/src"), { recursive: true });
+
+    writeFileSync(
+      join(monoDir, "packages/core/src/index.ts"),
+      [
+        "export class CoreCache {",
+        "  private store = new Map<string, string>();",
+        "  get(key: string): string | undefined { return this.store.get(key); }",
+        "}",
+        'export const CORE_MARKER = "core-v1";',
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(monoDir, "packages/core/src/user.ts"),
+      ['import { CoreCache } from "./index";', "export const cache = new CoreCache();"].join("\n"),
+    );
+    writeFileSync(
+      join(monoDir, "packages/other/src/other.ts"),
+      'export const OTHER_MARKER = "other-v1";\n',
+    );
+
+    git(["init"], monoDir);
+    git(["config", "user.email", "test@example.com"], monoDir);
+    git(["config", "user.name", "Test User"], monoDir);
+    git(["add", "."], monoDir);
+    git(["commit", "-m", "chore: initial commit"], monoDir);
+
+    // Commit A: touches only the unrelated package (must be excluded under a subpath)
+    writeFileSync(
+      join(monoDir, "packages/other/src/other.ts"),
+      ['export const OTHER_MARKER = "other-v2";', 'export const OTHER_ONLY = "other-only-change";'].join(
+        "\n",
+      ),
+    );
+    git(["add", "packages/other/src/other.ts"], monoDir);
+    git(["commit", "-m", "perf: optimize cache eviction in other package"], monoDir);
+
+    // Commit B: mixed — touches core and other (only the core diff may be retained)
+    writeFileSync(
+      join(monoDir, "packages/core/src/index.ts"),
+      [
+        "export class CoreCache {",
+        "  private store = new Map<string, string>();",
+        "  get(key: string): string | undefined { return this.store.get(key); }",
+        "}",
+        'export const CORE_MARKER = "core-v2";',
+      ].join("\n"),
+    );
+    writeFileSync(
+      join(monoDir, "packages/other/src/other.ts"),
+      ['export const OTHER_MARKER = "other-v3";', 'export const OTHER_ONLY = "other-only-change";'].join(
+        "\n",
+      ),
+    );
+    git(["add", "."], monoDir);
+    git(["commit", "-m", "perf: reduce latency in core queue"], monoDir);
+  });
+
+  afterAll(() => {
+    rmSync(monoDir, { recursive: true, force: true });
+  });
+
+  it("excludes unrelated-only commits and restricts mixed diffs to the subpath", () => {
+    const commits = mineHighSignalCommits({
+      repoRoot: monoDir,
+      gitDepth: 50,
+      maxCommits: 10,
+      tokenBudget: 15_000,
+      coreFilePaths: new Set(["src/index.ts"]),
+      subpath: "packages/core",
+    });
+    expect(commits).toHaveLength(1);
+    expect(commits[0]?.subject).toContain("reduce latency");
+    // Core-touch bonus (+2.0 over the 4.0 keyword base) proves numstat paths were
+    // normalized from repo-relative to analysis-relative coordinates before matching.
+    expect(commits[0]?.score).toBe(6);
+    expect(commits[0]?.diff).toContain("core-v2");
+    expect(commits[0]?.diff).not.toContain("other-v3");
+    expect(commits[0]?.diff).not.toContain("other-only-change");
+  });
+
+  it("keeps root-level mining unrestricted when no subpath is given", () => {
+    const commits = mineHighSignalCommits({
+      repoRoot: monoDir,
+      gitDepth: 50,
+      maxCommits: 10,
+      tokenBudget: 15_000,
+      coreFilePaths: new Set(["packages/core/src/index.ts"]),
+    });
+    expect(commits).toHaveLength(2);
+    const subjects = commits.map((c) => c.subject);
+    expect(subjects.some((s) => s.includes("optimize cache eviction"))).toBe(true);
+    const mixed = commits.find((c) => c.subject.includes("reduce latency"));
+    expect(mixed?.diff).toContain("other-v3");
+  });
+
+  it("flows the ingest subpath through buildSignalBundle", async () => {
+    const ingest = await ingestRepository({
+      source: monoDir,
+      subpath: "packages/core",
+      gitDepth: 50,
+      noGit: false,
+    });
+    try {
+      const bundle = await buildSignalBundle({
+        ingest,
+        maxFiles: 10,
+        maxCommits: 5,
+        gitDepth: 50,
+      });
+      const subjects = bundle.commits.map((c) => c.subject);
+      expect(subjects.some((s) => s.includes("reduce latency"))).toBe(true);
+      expect(subjects.some((s) => s.includes("optimize cache eviction"))).toBe(false);
+      const mixed = bundle.commits.find((c) => c.subject.includes("reduce latency"));
+      expect(mixed?.diff).not.toContain("other-v3");
+    } finally {
+      ingest.cleanup();
+    }
+  });
+});

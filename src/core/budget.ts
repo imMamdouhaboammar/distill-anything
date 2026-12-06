@@ -99,7 +99,14 @@ export class BudgetLedger {
     return (inputTokens / 1_000_000) * p.inputPerMillionUsd + (maxOutputTokens / 1_000_000) * p.outputPerMillionUsd;
   }
 
-  /** Throws BudgetExceededError if executing this call could exceed maxBudgetUsd. */
+  /**
+   * Admission check: throws BudgetExceededError if this call's estimated cost
+   * could exceed maxBudgetUsd. The estimate prices output at maxOutputTokens,
+   * but that figure is an admission bound, not an enforced provider limit —
+   * the Codex CLI has no supported output-token cap. Actual usage is recorded
+   * by recordUsage after execution, and executeCodexCall rejects calls whose
+   * reported output exceeds the bound.
+   */
   assertWithinBudget(modelId: string, promptText: string, maxOutputTokens: number): number {
     const inputTokens = countTokens(promptText);
     const est = this.estimateCallCost(modelId, inputTokens, maxOutputTokens);
