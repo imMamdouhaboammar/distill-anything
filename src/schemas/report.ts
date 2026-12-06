@@ -62,6 +62,8 @@ export const DistillReportSchema = z.object({
   partialOverlapPatterns: z.array(PartialOverlapPatternLogSchema).optional(),
   mergedFrom: z.array(MergedSourceInfoSchema).optional(),
   updateHistory: z.array(UpdateHistoryEntrySchema).optional(),
+  operatingConstraints: z.array(z.string()).optional(),
+  transferableRules: z.array(z.object({ patternId: z.string(), rule: z.string() })).optional(),
   costs: z.array(StageCostSchema),
   totalCostUsd: z.number().nonnegative(),
   skillIndexTokens: z.number().int().nonnegative(),
