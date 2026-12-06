@@ -670,6 +670,7 @@ async function runRepoOrFindingsMining(
   exec: ExecutionConfig,
   budget: BudgetLedger,
   reporter: Reporter,
+  onIngest?: (ingest: IngestResult) => void,
 ): Promise<MiningStageResult> {
   if (options.mode === "repo") {
     reporter.info(`Ingesting ${options.source}...`);
@@ -680,6 +681,9 @@ async function runRepoOrFindingsMining(
       noGit: options.noGit,
       nameOverride: options.name,
     });
+    // Transfer cleanup ownership immediately: if a later stage rejects, the
+    // caller's finally still holds the handle and can clean up the clone.
+    onIngest?.(ingest);
     if (!ingest.isGitRepo) {
       reporter.warn("Git history unavailable or --no-git specified; running in degraded mode without commit mining.");
     }
@@ -710,16 +714,18 @@ async function runRepoOrFindingsMining(
     return { ingest, profile: bundle.profile, mined, groundingMode: "verified_disk" };
   }
 
-  const ingest = options.repo
-    ? (reporter.info(`Resolving repository ${options.repo} for grounding...`),
-      await ingestRepository({
-        source: options.repo,
-        subpath: options.subpath,
-        gitDepth: options.gitDepth,
-        noGit: options.noGit,
-        nameOverride: options.name,
-      }))
-    : undefined;
+  let ingest: IngestResult | undefined;
+  if (options.repo) {
+    reporter.info(`Resolving repository ${options.repo} for grounding...`);
+    ingest = await ingestRepository({
+      source: options.repo,
+      subpath: options.subpath,
+      gitDepth: options.gitDepth,
+      noGit: options.noGit,
+      nameOverride: options.name,
+    });
+    onIngest?.(ingest);
+  }
   const profile = ingest ? ingest.profile : buildUngroundedProfile(options.findingsFile, options.name);
   const groundingMode: GroundingMode = options.allowUngrounded ? "ungrounded_notes" : "verified_disk";
   if (groundingMode === "ungrounded_notes") {
@@ -801,7 +807,9 @@ async function handleDistillMode(
   let ingest: IngestResult | undefined;
 
   try {
-    const stage = await runRepoOrFindingsMining(options, exec, budget, reporter);
+    const stage = await runRepoOrFindingsMining(options, exec, budget, reporter, (acquired) => {
+      ingest = acquired;
+    });
     ingest = stage.ingest;
     if (stage.earlyExitCode !== undefined) return stage.earlyExitCode;
 
