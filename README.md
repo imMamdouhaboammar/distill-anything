@@ -87,7 +87,7 @@ Dumping an entire repository into an AI coding agent wastes tokens and invites c
 - **Zero Hallucinated Citations:** Every extracted pattern is verified against actual file lines on disk (with sliding-window drift correction). Unverifiable claims are automatically dropped.
 - **Blind Novelty Gate:** A blind judge solves the problem *without* seeing the repo, then scores the repo's pattern head-to-head. Textbook boilerplate never survives.
 - **Built-in Restraint (`Anti-Triggers`):** Every pattern ships with explicit *Skip When* rules and an A/B evaluation harness (`src/eval/runner.ts`) to prevent over-engineering.
-- **Codex CLI + Budget Controls:** Runs through your local **Codex CLI** with `--dry-run` cost previews and hard `--max-budget` caps.
+- **Codex CLI + Budget Controls:** Runs through your local **Codex CLI** with `--dry-run` cost previews and `--max-budget` admission checks. Actual provider usage may exceed the estimate.
 - **Publish, Discuss & MCP Server:** Automatically publish distilled skills to an awesome-skills repository (`publish`), open attributed GitHub Discussions (`discuss`), or expose tools over stdio via `distill-anything-mcp`.
 
 ### Real-World Use Cases
@@ -446,6 +446,7 @@ All shared flags (`--out`, `--name`, `--subpath`, `--model`, `--judge-model`, `-
 | Variable | Description |
 | :--- | :--- |
 | `DISTILL_CODEX_PATH` | Override path to the `codex` binary. |
+| `DISTILL_CODEX_TIMEOUT_MS` | Overall Codex deadline per call, including retries (default: 900,000 ms). |
 | `DISTILL_CONFIG_PATH` | Override config file path (default: `~/.config/distill-anything/config.json`). |
 | `DISTILL_MODEL` | Default model for non-interactive (non-TTY) environments. |
 | `DISTILL_REASONING` | Default reasoning effort for non-interactive environments. |

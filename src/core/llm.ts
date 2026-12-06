@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
 import type { BudgetLedger } from "./budget";
+import { countTokens } from "./tokens";
 import { findCodexExecutable } from "./codex-discovery";
 import type { ReasoningEffort } from "./config";
 import type { StageCost } from "../schemas/report";
@@ -64,37 +65,75 @@ export function validateApiKeys(modelIds: string[]): void {
   }
 }
 
-function isRetryableError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  const msg = err.message.toLowerCase();
-  return (
-    msg.includes("rate limit") ||
-    msg.includes("429") ||
-    msg.includes("500") ||
-    msg.includes("502") ||
-    msg.includes("503") ||
-    msg.includes("504") ||
-    msg.includes("timeout") ||
-    msg.includes("overloaded")
-  );
+interface CodexUsage { inputTokens: number; outputTokens: number }
+
+class CodexCallError extends Error {
+  constructor(message: string, public readonly usage: CodexUsage | undefined) {
+    super(message);
+    this.name = "CodexCallError";
+  }
 }
 
-async function withExponentialBackoff<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
-  let lastErr: unknown;
-  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+export class CodexTimeoutError extends CodexCallError {
+  constructor(public readonly timeoutMs: number, usage?: CodexUsage, public readonly dispatched = true) {
+    super(`Codex execution exceeded its ${timeoutMs} ms deadline`, usage);
+    this.name = "CodexTimeoutError";
+  }
+}
+
+const MAX_TIMEOUT_MS = 2_147_483_647;
+function codexTimeoutMs(): number {
+  const raw = process.env.DISTILL_CODEX_TIMEOUT_MS;
+  if (raw === undefined) return 15 * 60 * 1000;
+  const value = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(value) || value < 1 || value > MAX_TIMEOUT_MS) {
+    throw new RangeError(`DISTILL_CODEX_TIMEOUT_MS must be an integer from 1 to ${MAX_TIMEOUT_MS}`);
+  }
+  return value;
+}
+
+function isRetryableError(error: unknown): boolean {
+  return error instanceof CodexCallError && !(error instanceof CodexTimeoutError) &&
+    /rate limit|\b(?:429|500|502|503|504)\b|timeout|overloaded/i.test(error.message);
+}
+
+function usageFromJsonl(stdout: string): CodexUsage | undefined {
+  let usage: CodexUsage | undefined;
+  for (const line of stdout.split("\n")) {
+    if (!line.trimStart().startsWith("{")) continue;
     try {
-      return await fn();
-    } catch (err) {
-      lastErr = err;
-      if (attempt === maxAttempts - 1 || !isRetryableError(err)) {
-        throw err;
+      const event: unknown = JSON.parse(line);
+      const parsed = CodexUsageEventSchema.safeParse(event);
+      if (parsed.success) {
+        usage = { inputTokens: parsed.data.usage.input_tokens, outputTokens: parsed.data.usage.output_tokens };
       }
-      const baseMs = 500 * 2 ** attempt;
-      const jitterMs = Math.floor(Math.random() * baseMs);
-      await Bun.sleep(baseMs + jitterMs);
+    } catch {
+      // Normal CLI diagnostics are not usage events.
     }
   }
-  throw lastErr;
+  return usage;
+}
+
+const CodexUsageEventSchema = z.object({
+  type: z.literal("turn.completed"),
+  usage: z.object({ input_tokens: z.number().int().nonnegative(), output_tokens: z.number().int().nonnegative() }),
+});
+
+async function captureTail(
+  reader: { read(): Promise<{ done: boolean; value?: Uint8Array | undefined }>; releaseLock(): void },
+  target: { text: string },
+  maxChars: number,
+): Promise<void> {
+  const decoder = new TextDecoder();
+  try {
+    while (true) {
+      const { value, done } = await reader.read();
+      target.text = (target.text + decoder.decode(value, { stream: !done })).slice(-maxChars);
+      if (done) return;
+    }
+  } finally {
+    reader.releaseLock();
+  }
 }
 
 const JsonRecordSchema = z.record(z.string(), z.unknown());
@@ -193,7 +232,9 @@ async function runCodexCli(params: {
   system?: string | undefined;
   prompt: string;
   jsonSchema?: Record<string, unknown> | undefined;
-}): Promise<{ text: string; inputTokens: number; outputTokens: number }> {
+  deadline: number;
+  timeoutMs: number;
+}): Promise<{ text: string; usage: CodexUsage | undefined }> {
   const dir = mkdtempSync(join(tmpdir(), "distill-anything-codex-"));
   try {
     const outPath = join(dir, "out.txt");
@@ -211,37 +252,54 @@ async function runCodexCli(params: {
     const codexBin = params.codexPath ?? findCodexExecutable() ?? "codex";
 
     const fullPrompt = params.system ? `${params.system}\n\n---\n\n${params.prompt}` : params.prompt;
+    const remaining = params.deadline - performance.now();
+    if (remaining <= 0) throw new CodexTimeoutError(params.timeoutMs, undefined, false);
     const proc = Bun.spawn([codexBin, ...args], {
       stdin: new Response(fullPrompt),
       stdout: "pipe",
       stderr: "pipe",
     });
-    const [stdoutText, stderrText, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ]);
-    if (exitCode !== 0) {
-      throw new Error(`codex exec failed (exit ${exitCode}): ${stderrText.trim() || stdoutText.trim()}`);
+    const stdout = { text: "" };
+    const stderr = { text: "" };
+    const outReader = proc.stdout.getReader();
+    const errReader = proc.stderr.getReader();
+    const outDone = captureTail(outReader, stdout, 1_048_576);
+    const errDone = captureTail(errReader, stderr, 65_536);
+    const completion = Promise.all([proc.exited, outDone, errDone]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let exitCode: number;
+    try {
+      [exitCode] = await Promise.race([
+        completion,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(
+            () => reject(new CodexTimeoutError(params.timeoutMs)),
+            Math.max(0, Math.ceil(params.deadline - performance.now())),
+          );
+        }),
+      ]);
+    } catch (error) {
+      if (proc.exitCode === null && proc.signalCode === null) {
+        try { proc.kill("SIGKILL"); } catch { /* It may have exited just before the signal. */ }
+      }
+      // Cancel both readers so inherited pipe handles do not hold up deadline cleanup.
+      await Promise.allSettled([outReader.cancel(), errReader.cancel(), completion, proc.exited]);
+      const usage = usageFromJsonl(stdout.text);
+      if (error instanceof CodexTimeoutError) throw new CodexTimeoutError(params.timeoutMs, usage);
+      throw new CodexCallError(`Failed to read Codex output: ${String(error)}`, usage);
+    } finally {
+      clearTimeout(timer);
     }
 
-    let inputTokens = 0;
-    let outputTokens = 0;
-    for (const line of stdoutText.split("\n")) {
-      const trimmed = line.trim();
-      if (!trimmed.startsWith("{")) continue;
-      try {
-        const evt = JSON.parse(trimmed) as { type?: string; usage?: { input_tokens?: number; output_tokens?: number } };
-        if (evt.type === "turn.completed" && evt.usage) {
-          inputTokens = evt.usage.input_tokens ?? 0;
-          outputTokens = evt.usage.output_tokens ?? 0;
-        }
-      } catch {
-        // Ignore non-JSONL lines
-      }
+    const usage = usageFromJsonl(stdout.text);
+    if (exitCode !== 0) {
+      throw new CodexCallError(`codex exec failed (exit ${exitCode}): ${stderr.text.trim() || stdout.text.trim()}`, usage);
     }
-    const text = readFileSync(outPath, "utf8").trim();
-    return { text, inputTokens, outputTokens };
+    try {
+      return { text: readFileSync(outPath, "utf8").trim(), usage };
+    } catch (error) {
+      throw new CodexCallError(`Codex did not write a readable output file: ${String(error)}`, usage);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -268,29 +326,50 @@ async function executeCodexCall(
   params: BaseLlmCallParams & { jsonSchema?: Record<string, unknown> },
 ): Promise<{ text: string; cost: StageCost }> {
   const combinedPrompt = `${params.system ?? ""}\n${params.prompt}`;
-  params.budget.assertWithinBudget(params.modelId, combinedPrompt, params.maxOutputTokens);
-
   const { modelName } = parseModelId(params.modelId);
-  const start = Date.now();
+  const timeoutMs = codexTimeoutMs();
+  const deadline = performance.now() + timeoutMs;
+  const estimatedInput = countTokens(combinedPrompt);
 
-  const res = await withExponentialBackoff(() =>
-    runCodexCli({
-      modelName,
-      reasoningEffort: params.reasoningEffort,
-      codexPath: params.codexPath,
-      system: params.system,
-      prompt: params.prompt,
-      jsonSchema: params.jsonSchema,
-    }),
-  );
-  const durationMs = Date.now() - start;
-  // Record actual usage first so cost accounting stays truthful even when
-  // the call overshoots its admission bound; then surface the overshoot.
-  const cost = params.budget.recordUsage(params.stage, params.modelId, res.inputTokens, res.outputTokens, durationMs);
-  if (res.outputTokens > params.maxOutputTokens) {
-    throw new OutputTokenLimitExceededError(params.modelId, params.maxOutputTokens, res.outputTokens);
+  for (let attempt = 0; ; attempt += 1) {
+    if (performance.now() >= deadline) throw new CodexTimeoutError(timeoutMs);
+    const reservation = params.budget.reserve(params.modelId, combinedPrompt, params.maxOutputTokens);
+    const started = Date.now();
+    try {
+      const { text, usage } = await runCodexCli({
+        modelName,
+        reasoningEffort: params.reasoningEffort,
+        codexPath: params.codexPath,
+        system: params.system,
+        prompt: params.prompt,
+        jsonSchema: params.jsonSchema,
+        deadline,
+        timeoutMs,
+      });
+      const outputTokens = usage?.outputTokens ?? countTokens(text);
+      const cost = reservation.settle(
+        params.stage, params.modelId, usage?.inputTokens ?? estimatedInput,
+        usage ? outputTokens : Math.max(outputTokens, params.maxOutputTokens), Date.now() - started, !usage,
+      );
+      if (outputTokens > params.maxOutputTokens) {
+        throw new OutputTokenLimitExceededError(params.modelId, params.maxOutputTokens, outputTokens);
+      }
+      return { text, cost };
+    } catch (error) {
+      if (error instanceof CodexCallError && !(error instanceof CodexTimeoutError && !error.dispatched)) {
+        const usage = error.usage;
+        reservation.settle(params.stage, params.modelId, usage?.inputTokens ?? estimatedInput,
+          usage?.outputTokens ?? params.maxOutputTokens, Date.now() - started, !usage);
+      }
+      if (attempt >= 2 || !isRetryableError(error)) throw error;
+      const baseMs = 500 * 2 ** attempt;
+      const delay = baseMs + Math.floor(Math.random() * baseMs);
+      if (performance.now() + delay >= deadline) throw error;
+      await Bun.sleep(delay);
+    } finally {
+      reservation.release();
+    }
   }
-  return { text: res.text, cost };
 }
 
 export async function callStructuredLlm<T extends z.ZodTypeAny>(

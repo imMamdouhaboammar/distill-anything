@@ -8,6 +8,7 @@ export const StageCostSchema = z.object({
   outputTokens: z.number().int().nonnegative(),
   costUsd: z.number().nonnegative(),
   durationMs: z.number().int().nonnegative(),
+  estimated: z.boolean().optional(),
 });
 
 export const DroppedPatternLogSchema = z.object({
