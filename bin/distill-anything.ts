@@ -337,7 +337,16 @@ async function resolveExecutionConfig(
     effectiveJudgeReasoning: options.mode === "merge" ? undefined : options.judgeReasoning,
     codexPath: undefined,
   };
-  if (isDryRun) return { ok: true, exec };
+  if (isDryRun) {
+    // Dry-run only previews cost: read the saved model from disk (no Codex
+    // discovery or authentication) so the estimate prices the model a real
+    // run would select, unless --model was passed explicitly.
+    const savedConfig = tryLoadConfig(reporter);
+    if (savedConfig && !options.modelExplicit) {
+      exec.effectiveModel = toCodexModelId(savedConfig.model);
+    }
+    return { ok: true, exec };
+  }
 
   let savedConfig = tryLoadConfig(reporter);
   const needsCodex =
