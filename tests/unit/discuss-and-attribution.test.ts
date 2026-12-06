@@ -10,7 +10,11 @@ import {
   formatSourceAttribution,
 } from "../../src/core/attribution";
 import { renderSkillIndex } from "../../src/stages/05-compiler/render-skill";
-import { buildDiscussionContent, openSkillDiscussion } from "../../src/stages/publish/discuss";
+import {
+  buildDiscussionContent,
+  DiscussError,
+  openSkillDiscussion,
+} from "../../src/stages/publish/discuss";
 import { DEFAULT_AWESOME_REPO, resolvePublishSettings } from "../../src/stages/publish/publisher";
 import type { VerifiedPattern } from "../../src/schemas/novelty";
 import type { RepoProfile } from "../../src/schemas/repo-profile";
@@ -285,6 +289,77 @@ describe("attribution, owner mentions, and GitHub Discussions", () => {
       expect(created.discussionNumber).toBe(42);
       expect(created.category).toBe("Show and tell");
       expect(queries.length).toBe(3);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  test("openSkillDiscussion rejects an unknown explicit category before any mutation", () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "distill-discuss-test-"));
+    try {
+      const skillDir = join(sandbox, "tokio");
+      createSampleSkillDir(skillDir, "https://github.com/tokio-rs/tokio", "tokio");
+
+      const categories = [
+        { id: "DIC_general", name: "General", slug: "general" },
+        { id: "DIC_ideas", name: "Ideas", slug: "ideas" },
+      ];
+      let mutationCalls = 0;
+      const runner = (query: string) => {
+        if (query.includes("mutation(")) {
+          mutationCalls += 1;
+          return {
+            data: {
+              createDiscussion: {
+                discussion: {
+                  number: 7,
+                  url: "https://github.com/tokio-rs/tokio/discussions/7",
+                },
+              },
+            },
+          };
+        }
+        return {
+          data: {
+            repository: {
+              id: "R_source",
+              hasDiscussionsEnabled: true,
+              discussionCategories: { nodes: categories },
+            },
+          },
+        };
+      };
+
+      // Unknown explicit category: actionable error, zero mutation calls
+      expect(() =>
+        openSkillDiscussion({ skillDir, target: "source", category: "Announcments", graphqlRunner: runner }),
+      ).toThrow(DiscussError);
+      expect(() =>
+        openSkillDiscussion({ skillDir, target: "source", category: "Announcments", graphqlRunner: runner }),
+      ).toThrow(/Announcments/);
+      expect(mutationCalls).toBe(0);
+
+      // Matching by name and slug still works case-insensitively
+      const byName = openSkillDiscussion({
+        skillDir,
+        target: "source",
+        category: "IDEAS",
+        graphqlRunner: runner,
+      });
+      expect(byName.category).toBe("Ideas");
+      const bySlug = openSkillDiscussion({
+        skillDir,
+        target: "source",
+        category: "general",
+        graphqlRunner: runner,
+      });
+      expect(bySlug.category).toBe("General");
+      expect(mutationCalls).toBe(2);
+
+      // Omitting category retains priority selection (general beats ideas)
+      const auto = openSkillDiscussion({ skillDir, target: "source", graphqlRunner: runner });
+      expect(auto.category).toBe("General");
+      expect(mutationCalls).toBe(3);
     } finally {
       rmSync(sandbox, { recursive: true, force: true });
     }
