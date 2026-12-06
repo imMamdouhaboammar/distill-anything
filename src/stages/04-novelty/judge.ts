@@ -54,6 +54,17 @@ export async function runWithConcurrency<T, R>(
   return results;
 }
 
+interface NoveltyEvaluation {
+  baseline: typeof generateBlindBaseline;
+  score: (params: Parameters<typeof callStructuredLlm<typeof NoveltyJudgeOutputSchema>>[0]) =>
+    ReturnType<typeof callStructuredLlm<typeof NoveltyJudgeOutputSchema>>;
+}
+
+const defaultEvaluation: NoveltyEvaluation = {
+  baseline: generateBlindBaseline,
+  score: callStructuredLlm,
+};
+
 /** Runs Stage 4 Blind Baseline + Head-to-Head Judge with concurrency limit 4. */
 export async function runNoveltyGate(params: {
   patterns: CandidatePattern[];
@@ -63,12 +74,12 @@ export async function runNoveltyGate(params: {
   codexPath?: string | undefined;
   budget: BudgetLedger;
   minNovelty?: number;
-}): Promise<{ kept: VerifiedPattern[]; dropped: DroppedPatternLog[] }> {
+}, evaluate: NoveltyEvaluation = defaultEvaluation): Promise<{ kept: VerifiedPattern[]; dropped: DroppedPatternLog[] }> {
   const judgeTemplate = loadPromptTemplate("novelty-judge.md");
   const minNovelty = params.minNovelty ?? 3;
 
   const evaluations = await runWithConcurrency(params.patterns, 4, async (pattern) => {
-    const blindBaseline = await generateBlindBaseline({
+    const blindBaseline = await evaluate.baseline({
       primaryLanguage: params.primaryLanguage,
       problemStatement: pattern.problemStatement,
       judgeModelId: params.judgeModelId,
@@ -91,7 +102,7 @@ export async function runNoveltyGate(params: {
       transferableRule: pattern.transferableRule,
     });
 
-    const { object: audit } = await callStructuredLlm({
+    const { object: audit } = await evaluate.score({
       stage: "novelty_judge",
       modelId: params.judgeModelId,
       reasoningEffort: params.judgeReasoningEffort,

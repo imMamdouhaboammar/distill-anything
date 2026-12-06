@@ -1,7 +1,9 @@
-import { describe, expect, it, mock } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { BudgetLedger } from "../../src/core/budget";
 import type { NoveltyJudgeOutput } from "../../src/schemas/novelty";
 import type { CandidatePattern } from "../../src/schemas/pattern";
+import type { StageCost } from "../../src/schemas/report";
+import { runNoveltyGate } from "../../src/stages/04-novelty/judge";
 
 // Mocked judge: runNoveltyGate must render the configured threshold into the
 // judge prompt and record a verdict that agrees with the deterministic gate
@@ -9,7 +11,7 @@ import type { CandidatePattern } from "../../src/schemas/pattern";
 let judgeAudit: NoveltyJudgeOutput;
 let capturedJudgePrompt = "";
 
-const fakeCost = {
+const fakeCost: StageCost = {
   stage: "novelty_judge",
   model: "test-model",
   inputTokens: 10,
@@ -18,18 +20,14 @@ const fakeCost = {
   durationMs: 1,
 };
 
-mock.module("../../src/core/llm", () => ({
-  callStructuredLlm: async (params: { prompt: string }) => {
+const evaluate = {
+  score: async (params: { prompt: string }) => {
     capturedJudgePrompt = params.prompt;
     return { object: judgeAudit, cost: fakeCost };
   },
-  callTextLlm: async () => ({
-    text: "The standard approach guards shared state with a mutex and retries on contention. ".repeat(10),
-    cost: fakeCost,
-  }),
-}));
-
-const { runNoveltyGate } = await import("../../src/stages/04-novelty/judge");
+  baseline: async () =>
+    "The standard approach guards shared state with a mutex and retries on contention. ".repeat(10),
+};
 
 const pattern: CandidatePattern = {
   id: "bounded-queue-backpressure",
@@ -72,7 +70,7 @@ async function runGate(minNovelty: number) {
     judgeModelId: "test-model",
     budget: new BudgetLedger(2.0),
     minNovelty,
-  });
+  }, evaluate);
 }
 
 describe("Novelty gate threshold alignment (issue #48)", () => {
