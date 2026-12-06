@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
 import type { CandidatePattern, EvidenceCitation } from "../../schemas/pattern";
 import type { DroppedPatternLog } from "../../schemas/report";
@@ -65,10 +65,16 @@ function verifyCitation(
   // a failed citation here instead of throwing and aborting the whole pass.
   let rawText: string;
   try {
-    if (!statSync(targetPath).isFile()) {
+    const physicalRoot = realpathSync(root);
+    const physicalTarget = realpathSync(targetPath);
+    const physicalPrefix = physicalRoot.endsWith(sep) ? physicalRoot : `${physicalRoot}${sep}`;
+    if (!physicalTarget.startsWith(physicalPrefix)) {
+      return { ok: false, reason: `Path escapes analysisRoot: ${citation.filePath}` };
+    }
+    if (!statSync(physicalTarget).isFile()) {
       return { ok: false, reason: `Not a regular file: ${citation.filePath}` };
     }
-    rawText = readFileSync(targetPath, "utf8");
+    rawText = readFileSync(physicalTarget, "utf8");
   } catch (err) {
     return {
       ok: false,
