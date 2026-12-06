@@ -1,8 +1,9 @@
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
 import fg from "fast-glob";
 import ignore from "ignore";
+import { listWorktreeChanges, withoutGeneratedOutput } from "../core/git-worktree";
 import { isRemoteSource, repositorySourceKey } from "../core/repo-identity";
 import type { MaturityClassification, RepoProfile } from "../schemas/repo-profile";
 
@@ -217,6 +218,7 @@ export async function ingestRepository(options: {
   gitDepth: number;
   noGit: boolean;
   nameOverride?: string | undefined;
+  outputRoot?: string | undefined;
 }): Promise<IngestResult> {
   let repoRoot: string;
   let tempDir: string | null = null;
@@ -284,6 +286,12 @@ export async function ingestRepository(options: {
       throw new Error(`Subpath does not exist inside repository: ${options.subpath}`);
     }
 
+    const physicalRepo = realpathSync(repoRoot);
+    const physicalAnalysis = realpathSync(analysisRoot);
+    const physicalRepoPrefix = physicalRepo.endsWith(sep) ? physicalRepo : physicalRepo + sep;
+    if (physicalAnalysis !== physicalRepo && !physicalAnalysis.startsWith(physicalRepoPrefix)) {
+      throw new Error("The analysis subpath resolves outside the repository.");
+    }
     const isGitRepo = !options.noGit && existsSync(join(repoRoot, ".git"));
     let commitSha: string | null = null;
     if (isGitRepo) {
@@ -415,12 +423,20 @@ export async function ingestRepository(options: {
     const skillSlug = options.nameOverride ?? toKebabSlug(derivedName);
 
     const sourceKey = repositorySourceKey(options.source, repoRoot);
+    const changes = isGitRepo ? withoutGeneratedOutput(
+      listWorktreeChanges(repoRoot, analysisRoot), analysisRoot,
+      options.outputRoot ? resolve(options.outputRoot, skillSlug) : undefined,
+    ) : undefined;
+    const collectedPaths = new Set(files.map((file) => file.relPath));
+    const dirtyFiles = changes?.filter((path) => collectedPaths.has(path));
     const profile: RepoProfile = {
       source: options.source,
       ...(sourceKey ? { sourceKey } : {}),
       repoName: derivedName,
       skillSlug,
       commitSha,
+      worktreeStatus: changes === undefined ? "unknown" : changes.length > 0 ? "dirty" : "clean",
+      ...(changes === undefined ? {} : { worktreeDirty: changes.length > 0, dirtyFiles: dirtyFiles ?? [] }),
       subpath: relative(repoRoot, analysisRoot) || ".",
       analyzedAt: new Date().toISOString(),
       primaryLanguage,

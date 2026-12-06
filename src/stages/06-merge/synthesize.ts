@@ -523,7 +523,10 @@ function buildMergedSkillMd(params: {
     .map((s) => {
       const sha = (s.report.profile.commitSha ?? "unknown").slice(0, 8);
       const ref = extractGitHubRepo(s.report.profile.source);
-      return ref ? `[\`${ref.slug}\`](${ref.url})@\`${sha}\`` : `${s.report.profile.repoName}@${sha}`;
+      const note = s.report.profile.worktreeDirty ? " (uncommitted worktree changes)"
+        : s.report.profile.worktreeStatus === "unknown" ? " (worktree state unavailable)" : "";
+      const label = ref ? `[\`${ref.slug}\`](${ref.url})@\`${sha}\`` : `${s.report.profile.repoName}@${sha}`;
+      return label + note;
     })
     .join(", ");
   const ownerMentions = collectOwnerMentions(loadedSkills.map((s) => s.report.profile.source));

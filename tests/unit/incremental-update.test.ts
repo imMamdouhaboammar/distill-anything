@@ -1382,9 +1382,14 @@ describe("corrupted prior report recovery", () => {
     const base = mkdtempSync(join(tmpdir(), "distill-inc-valid-"));
     try {
       const outDir = join(base, "out");
-      setupSkillOutput(outDir, "my-skill", "abc123");
+      const repoDir = join(base, "repo");
+      mkdirSync(repoDir);
+      runGit(["init"], repoDir);
+      runGit(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "init"], repoDir);
+      const head = runGit(["rev-parse", "HEAD"], repoDir);
+      setupSkillOutput(outDir, "my-skill", head);
 
-      const outcome = await runIncrementalUpdate(baseParams(base, outDir, "abc123"));
+      const outcome = await runIncrementalUpdate(baseParams(repoDir, outDir, head));
 
       expect(outcome.status).toBe("up_to_date");
     } finally {
