@@ -180,6 +180,8 @@ export function buildNewDiscussionUrl(params: {
 export function buildDiscussionContent(params: {
   skillDir: string;
   awesomeRepo?: string | undefined;
+  awesomeBranch?: string | undefined;
+  published?: boolean | undefined;
 }): {
   skillSlug: string;
   source: string;
@@ -194,6 +196,7 @@ export function buildDiscussionContent(params: {
   const mentionedOwners = extractOwnerMentionsFromSkillMd(skillMd, profile.source);
   const commitShort = profile.commitSha ? profile.commitSha.slice(0, 8) : "no-git";
   const awesomeRepo = params.awesomeRepo?.trim() || DEFAULT_AWESOME_REPO;
+  const awesomeBranch = params.awesomeBranch?.trim() || "main";
 
   const title = `Engineering Playbook: ${profile.repoName} (${report.patternsKept} verified patterns)`;
 
@@ -210,7 +213,14 @@ export function buildDiscussionContent(params: {
       ? ["### Distilled Patterns", "", ...tableLines]
       : ["### Summary", "", `Contains ${report.patternsKept} verified engineering patterns.`];
 
-  const awesomeSkillUrl = `https://github.com/${normalizeRepoSlug(awesomeRepo)}/tree/main/skills/${profile.skillSlug}`;
+  const encodedBranch = awesomeBranch.split("/").map(encodeURIComponent).join("/");
+  const awesomeSkillUrl = `https://github.com/${normalizeRepoSlug(awesomeRepo)}/tree/${encodedBranch}/skills/${profile.skillSlug}`;
+  // Only link to the published artifact when publication actually succeeded;
+  // a failed publish must not present a browse link as if the skill were live.
+  const publicationLine =
+    params.published === false
+      ? `This skill was not published to \`${normalizeRepoSlug(awesomeRepo)}\` in this run; no browse link is available yet.`
+      : `Browse this skill in Awesome Distilled Skills: ${awesomeSkillUrl}`;
 
   const bodyLines = [
     `## ${profile.repoName} Engineering Playbook`,
@@ -224,7 +234,7 @@ export function buildDiscussionContent(params: {
     ...patternsSection,
     "",
     "---",
-    `Browse this skill in Awesome Distilled Skills: ${awesomeSkillUrl}`,
+    publicationLine,
     `Distilled with [distill-anything](https://github.com/imMamdouhaboammar/distill-anything)`,
   ];
 
@@ -303,6 +313,8 @@ export function openSkillDiscussion(params: {
   targetRepo?: string | undefined;
   category?: string | undefined;
   awesomeRepo?: string | undefined;
+  awesomeBranch?: string | undefined;
+  published?: boolean | undefined;
   dryRun?: boolean | undefined;
   openBrowser?: boolean | undefined;
   graphqlRunner?: GraphqlRunner | undefined;
@@ -312,6 +324,8 @@ export function openSkillDiscussion(params: {
   const content = buildDiscussionContent({
     skillDir: params.skillDir,
     awesomeRepo: params.awesomeRepo,
+    awesomeBranch: params.awesomeBranch,
+    published: params.published,
   });
 
   const candidates = resolveCandidateRepos({
