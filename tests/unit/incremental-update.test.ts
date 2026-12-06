@@ -1408,3 +1408,229 @@ x
     }
   });
 });
+
+
+const PRIOR_OPERATING_CONTEXT =
+  "Must fit into 32 MB of memory; Prefer deterministic allocation behavior";
+const PRIOR_CACHE_RULE = "Bound every cache by total bytes, never by entry count alone.";
+const PRIOR_LEGACY_RULE = "Route all legacy access through the single audited helper entry point.";
+
+/** Overwrites the minimal SKILL.md fixture with a realistic rendered index carrying verified metadata. */
+function writePriorSkillIndex(skillDir: string, slug: string): void {
+  writeFileSync(
+    join(skillDir, "SKILL.md"),
+    `---
+name: ${slug}
+description: Engineering playbook distilled from ${slug} (typescript, hybrid). Use when designing or reviewing architecture, memory_performance where Must fit into 32 MB of memory.
+---
+
+# ${slug} Engineering Playbook
+
+- **Source**: local repository
+- **Maturity**: \`hybrid\`
+- **Operating Context**: ${PRIOR_OPERATING_CONTEXT}
+
+## Pattern Decision Table
+Load a pattern file from \`references/patterns/\` ONLY when the trigger condition matches your current task AND no anti-trigger applies.
+
+| Pattern | Category | Load When (Trigger) | Skip When (Anti-Trigger) | Reference |
+| :--- | :--- | :--- | :--- | :--- |
+| Experimental Cache | \`memory_performance\` | Hot read paths. | Write-once paths. | [\`01-experimental-cache.md\`](references/patterns/01-experimental-cache.md) |
+| Legacy Helper | \`architecture\` | Legacy callers. | New modules. | [\`02-legacy-helper.md\`](references/patterns/02-legacy-helper.md) |
+
+## Quick Transferable Rules
+- **Experimental Cache**: ${PRIOR_CACHE_RULE}
+- **Legacy Helper**: ${PRIOR_LEGACY_RULE}
+`,
+  );
+}
+
+const RETRY_SOURCE = `export async function retryWithBackoff<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {
+  let lastError: unknown;
+  for (let i = 0; i < attempts; i++) {
+    try {
+      return await fn();
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  throw lastError;
+}
+`;
+
+describe("incremental rebuild preserves verified metadata (issue #71)", () => {
+  test("unrelated addition leaves operating context and transferable rules byte-equivalent", async () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-preserve-"));
+    try {
+      const repoDir = join(base, "repo");
+      const outDir = join(base, "out");
+      mkdirSync(join(repoDir, "src"), { recursive: true });
+      writeFileSync(join(repoDir, "src/retry.ts"), RETRY_SOURCE);
+
+      const report = setupSkillOutput(outDir, "my-skill", "aaaa1111");
+      writePriorSkillIndex(join(outDir, "my-skill"), "my-skill");
+      const budget = new BudgetLedger(1.0);
+
+      const applied = await applyIncrementalDecisions({
+        outSkillDir: join(outDir, "my-skill"),
+        report,
+        fromSha: "aaaa1111",
+        toSha: "bbbb2222",
+        analysisRoot: repoDir,
+        decisions: {
+          promotions: [],
+          deprecations: [],
+          additions: [
+            {
+              id: "retry-with-backoff",
+              title: "Retry With Backoff",
+              category: "error_resilience",
+              maturityTag: "production_proven",
+              evidenceStatus: "seen_explicit",
+              problemStatement:
+                "Transient downstream failures abort operations that would succeed on a subsequent attempt.",
+              naiveApproach:
+                "Call the downstream once and let any failure propagate to the caller immediately without retrying.",
+              repoApproach:
+                "Wrap the call in a bounded retry loop that captures the last error, retries up to a fixed attempt budget, and only throws after every attempt has failed.",
+              tradeOffs: ["Adds latency on the failure path.", "Can amplify load on a struggling downstream."],
+              whenToApply: ["Calling flaky network downstreams."],
+              antiTriggers: ["Non-idempotent operations without keys.", "Interactive latency-sensitive paths."],
+              transferableRule: "Retry only idempotent calls, with a bounded attempt budget and backoff.",
+              citations: [
+                {
+                  filePath: "src/retry.ts",
+                  startLine: 1,
+                  endLine: 4,
+                  verbatimSnippet:
+                    "export async function retryWithBackoff<T>(fn: () => Promise<T>, attempts = 3): Promise<T> {\n  let lastError: unknown;\n  for (let i = 0; i < attempts; i++) {\n    try {",
+                },
+              ],
+            },
+          ],
+        },
+        judgeModelId: "codex:default",
+        budget,
+        minNovelty: 4,
+        skipNovelty: true,
+      });
+
+      expect(applied.added).toBe(1);
+      expect(applied.report.patternsKept).toBe(3);
+
+      const skillMd = readFileSync(join(outDir, "my-skill/SKILL.md"), "utf8");
+      // Verified operating constraints survive verbatim; provenance stays in the report history.
+      expect(skillMd).toContain(`- **Operating Context**: ${PRIOR_OPERATING_CONTEXT}`);
+      expect(skillMd).not.toContain("Incremental update aaaa1111..bbbb2222");
+      // Original transferable rules survive verbatim instead of being reconstructed from the approach prose.
+      expect(skillMd).toContain(`- **Experimental Cache**: ${PRIOR_CACHE_RULE}`);
+      expect(skillMd).toContain(`- **Legacy Helper**: ${PRIOR_LEGACY_RULE}`);
+      expect(skillMd).not.toContain("- **Experimental Cache**: Cache entries in bounded LRU map.");
+      // Report stays consistent with the written index, and the token cap still holds.
+      expect(applied.report.skillIndexTokens).toBe(countTokens(skillMd));
+      expect(countTokens(skillMd)).toBeLessThanOrEqual(1200);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("an explicitly superseding replacement rule is updated while context is preserved", async () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-supersede-"));
+    try {
+      const repoDir = join(base, "repo");
+      const outDir = join(base, "out");
+      mkdirSync(join(repoDir, "src"), { recursive: true });
+      writeFileSync(join(repoDir, "src/legacy.ts"), "export function legacyHelper(): number { return 42; }\n");
+
+      const report = setupSkillOutput(outDir, "my-skill", "aaaa1111");
+      writePriorSkillIndex(join(outDir, "my-skill"), "my-skill");
+      const budget = new BudgetLedger(1.0);
+
+      const applied = await applyIncrementalDecisions({
+        outSkillDir: join(outDir, "my-skill"),
+        report,
+        fromSha: "aaaa1111",
+        toSha: "bbbb2222",
+        analysisRoot: repoDir,
+        decisions: {
+          promotions: [],
+          deprecations: [
+            {
+              patternId: "legacy-helper",
+              reason: "Replaced by the audited adapter.",
+              replacementPattern: {
+                id: "audited-legacy-adapter",
+                title: "Audited Legacy Adapter",
+                category: "architecture",
+                maturityTag: "production_proven",
+                evidenceStatus: "seen_explicit",
+                problemStatement:
+                  "Direct legacy helper calls bypass auditing and make behavior impossible to trace centrally.",
+                naiveApproach:
+                  "Import the legacy helper directly at every call site and rely on reviewers to catch misuse patterns.",
+                repoApproach:
+                  "Route every legacy call through a single audited adapter that delegates to the legacy helper, so all access is logged and can be tightened in one place.",
+                tradeOffs: ["Adds one indirection layer per call.", "Adapter becomes a central change point."],
+                whenToApply: ["Calling audited legacy modules."],
+                antiTriggers: ["Brand-new modules with no legacy.", "Hot paths allergic to indirection."],
+                transferableRule: "Wrap every legacy call in the audited adapter before use.",
+                citations: [
+                  {
+                    filePath: "src/legacy.ts",
+                    startLine: 1,
+                    endLine: 1,
+                    verbatimSnippet: "export function legacyHelper(): number { return 42; }",
+                  },
+                ],
+              },
+            },
+          ],
+          additions: [],
+        },
+        judgeModelId: "codex:default",
+        budget,
+        minNovelty: 4,
+        skipNovelty: true,
+      });
+
+      expect(applied.deprecated).toBe(1);
+      expect(applied.added).toBe(1);
+
+      const skillMd = readFileSync(join(outDir, "my-skill/SKILL.md"), "utf8");
+      expect(skillMd).toContain("- **Audited Legacy Adapter**: Wrap every legacy call in the audited adapter before use.");
+      expect(skillMd).not.toContain(PRIOR_LEGACY_RULE);
+      expect(skillMd).toContain(`- **Operating Context**: ${PRIOR_OPERATING_CONTEXT}`);
+      expect(skillMd).toContain(`- **Experimental Cache**: ${PRIOR_CACHE_RULE}`);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
+test("uses report rules by ID even when the old decision index omitted quick rules", async () => {
+  const base = mkdtempSync(join(tmpdir(), "distill-inc-report-metadata-"));
+  try {
+    const report = setupSkillOutput(base, "my-skill", "aaaa1111");
+    report.operatingConstraints = ["Keep ordering; consume one message at a time"];
+    report.transferableRules = [{ patternId: "experimental-cache", rule: PRIOR_CACHE_RULE }];
+    const skillDir = join(base, "my-skill");
+    const applied = await applyIncrementalDecisions({
+      outSkillDir: skillDir,
+      report,
+      fromSha: "aaaa1111",
+      toSha: "bbbb2222",
+      analysisRoot: base,
+      decisions: { promotions: [], deprecations: [], additions: [] },
+      judgeModelId: "unused",
+      budget: new BudgetLedger(1),
+      minNovelty: 4,
+      skipNovelty: true,
+    });
+    const index = readFileSync(join(skillDir, "SKILL.md"), "utf8");
+    expect(index).toContain(PRIOR_CACHE_RULE);
+    expect(applied.report.operatingConstraints).toEqual(report.operatingConstraints);
+    expect(applied.report.transferableRules).toContainEqual(report.transferableRules[0]!);
+  } finally {
+    rmSync(base, { recursive: true, force: true });
+  }
+});

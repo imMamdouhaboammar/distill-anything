@@ -188,7 +188,35 @@ export interface ExistingPatternRecord {
   verifiedPattern: VerifiedPattern;
 }
 
-function loadExistingPatterns(patternsDir: string, groundingMode: DistillReport["groundingMode"]): ExistingPatternRecord[] {
+function loadPriorSkillMetadata(skillDir: string, report: DistillReport): {
+  operatingConstraints: string[];
+  rulesById: Map<string, string>;
+  legacyRulesByTitle: Map<string, string>;
+} {
+  const indexPath = join(skillDir, "SKILL.md");
+  const index = existsSync(indexPath) ? readFileSync(indexPath, "utf8") : "";
+  const context = /^- \*\*Operating Context\*\*:[ \t]*(.+)$/m.exec(index)?.[1]?.trim();
+  const legacyRulesByTitle = new Map<string, string>();
+  const repeatedTitles = new Set<string>();
+  const quickRules = extractMarkdownSection(index, "Quick Transferable Rules");
+  for (const [, title, rule] of quickRules.matchAll(/^- \*\*(.+?)\*\*:[ \t]*(.+)$/gm)) {
+    if (!title || !rule) continue;
+    if (legacyRulesByTitle.has(title)) repeatedTitles.add(title);
+    legacyRulesByTitle.set(title, rule);
+  }
+  for (const title of repeatedTitles) legacyRulesByTitle.delete(title);
+  return {
+    operatingConstraints: report.operatingConstraints ?? (context ? [context] : []),
+    rulesById: new Map(report.transferableRules?.map(({ patternId, rule }) => [patternId, rule])),
+    legacyRulesByTitle,
+  };
+}
+
+function loadExistingPatterns(
+  patternsDir: string,
+  groundingMode: DistillReport["groundingMode"],
+  prior?: ReturnType<typeof loadPriorSkillMetadata>,
+): ExistingPatternRecord[] {
   if (!existsSync(patternsDir)) return [];
   const files = readdirSync(patternsDir).filter((f) => f.endsWith(".md")).sort();
   const records: ExistingPatternRecord[] = [];
@@ -249,7 +277,7 @@ function loadExistingPatterns(patternsDir: string, groundingMode: DistillReport[
         problemStatement: section("Problem") || title,
         naiveApproach: section("Default Approach (And Why It Breaks)") || "Standard approach.",
         repoApproach,
-        transferableRule: repoApproach.split(/(?<=[.!?])\s+/)[0] || title,
+        transferableRule: prior?.rulesById.get(patternId) ?? (repoApproach.split(/(?<=[.!?])\s+/)[0] || title),
         tradeOffs: bullets(section("Trade-Offs")).length > 0 ? bullets(section("Trade-Offs")) : ["Trade-off noted."],
         whenToApply: bullets(section("When to Apply")).length > 0 ? bullets(section("When to Apply")) : ["When applicable."],
         antiTriggers: bullets(section("Anti-Triggers (Do NOT Apply When)")).length > 0 ? bullets(section("Anti-Triggers (Do NOT Apply When)")) : ["Trivial scripts."],
@@ -277,6 +305,15 @@ function loadExistingPatterns(patternsDir: string, groundingMode: DistillReport[
     });
   }
 
+  if (prior) {
+    const titleCounts = new Map<string, number>();
+    for (const { title } of records) titleCounts.set(title, (titleCounts.get(title) ?? 0) + 1);
+    for (const record of records) {
+      if (prior.rulesById.has(record.patternId) || titleCounts.get(record.title) !== 1) continue;
+      const legacyRule = prior.legacyRulesByTitle.get(record.title);
+      if (legacyRule) record.verifiedPattern.pattern.transferableRule = legacyRule;
+    }
+  }
   return records;
 }
 
@@ -362,7 +399,8 @@ export async function applyIncrementalDecisions(params: {
 }> {
   const patternsDir = join(params.outSkillDir, "references", "patterns");
 
-  const existing = loadExistingPatterns(patternsDir, params.report.groundingMode);
+  const prior = loadPriorSkillMetadata(params.outSkillDir, params.report);
+  const existing = loadExistingPatterns(patternsDir, params.report.groundingMode, prior);
   validateIncrementalDecisions(params.decisions, existing);
   mkdirSync(patternsDir, { recursive: true });
 
@@ -482,7 +520,7 @@ export async function applyIncrementalDecisions(params: {
 
   const { markdown: skillMd, tokenCount: skillIndexTokens } = renderSkillIndex({
     profile: updatedProfile,
-    operatingConstraints: [`Incremental update ${params.fromSha.slice(0, 8)}..${params.toSha.slice(0, 8)}`],
+    operatingConstraints: prior.operatingConstraints,
     patterns: finalPatterns.map((f) => f.vp),
     unverified: params.skipNovelty,
     groundingMode: params.report.groundingMode ?? "verified_disk",
@@ -505,6 +543,8 @@ export async function applyIncrementalDecisions(params: {
     totalCandidatesExtracted: params.report.totalCandidatesExtracted + allNewCandidates.length,
     groundingFailures: params.report.groundingFailures + failedCandidates,
     patternsDropped: [...params.report.patternsDropped, ...updateDropped],
+    operatingConstraints: prior.operatingConstraints,
+    transferableRules: finalPatterns.map(({ vp }) => ({ patternId: vp.pattern.id, rule: vp.pattern.transferableRule })),
     patternsKept: finalPatterns.length,
     costs: [...params.report.costs, ...params.budget.getEntries()],
     totalCostUsd: Number((params.report.totalCostUsd + params.budget.getTotalCostUsd()).toFixed(6)),

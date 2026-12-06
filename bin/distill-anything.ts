@@ -676,6 +676,7 @@ function writeDistillReport(params: {
   budget: BudgetLedger;
   skillIndexTokens: number;
   partialOverlapPatterns?: DistillReport["partialOverlapPatterns"];
+  keptPatterns?: VerifiedPattern[];
 }): DistillReport {
   const report: DistillReport = {
     version: "1.0",
@@ -689,6 +690,11 @@ function writeDistillReport(params: {
     groundingFailures: params.mined.groundingFailures,
     patternsKept: params.patternsKept,
     patternsDropped: params.dropped,
+    operatingConstraints: params.mined.operatingConstraints,
+    transferableRules: (params.keptPatterns ?? []).map(({ pattern }) => ({
+      patternId: pattern.id,
+      rule: pattern.transferableRule,
+    })),
     costs: params.budget.getEntries(),
     totalCostUsd: Number(params.budget.getTotalCostUsd().toFixed(6)),
     skillIndexTokens: params.skillIndexTokens,
@@ -841,6 +847,7 @@ function compileAndWriteSkill(params: {
         budget: params.budget,
         skillIndexTokens,
         partialOverlapPatterns,
+        keptPatterns: params.kept,
       });
     },
   });
