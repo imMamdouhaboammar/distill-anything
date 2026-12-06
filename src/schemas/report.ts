@@ -42,6 +42,9 @@ export const MergedSourceInfoSchema = z.object({
   repoName: z.string(),
   source: z.string(),
   commitSha: z.string().nullable(),
+  // Per-source maturity as recorded in the source report, kept so mixed
+  // source metadata remains inspectable next to the merged aggregate.
+  maturity: RepoProfileSchema.shape.maturity.optional(),
 });
 
 export const DistillReportSchema = z.object({

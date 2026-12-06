@@ -19,6 +19,7 @@ import {
 } from "../../schemas/merge";
 import { DistillReportSchema, type DistillReport, type DroppedPatternLog } from "../../schemas/report";
 import { PatternCategorySchema, MaturityTagSchema } from "../../schemas/pattern";
+import type { RepoProfile } from "../../schemas/repo-profile";
 
 const SKILL_INDEX_HARD_CAP = 1200;
 const PATTERN_HARD_CAP = 900;
@@ -250,6 +251,41 @@ export function loadDistilledSkills(inputs: string[]): LoadedSkill[] {
   }
 
   return loaded;
+}
+
+export type SourceMaturity = RepoProfile["maturity"];
+
+/**
+ * Aggregates per-source maturity into the merged profile's maturity.
+ * The classification is preserved when every source agrees and becomes
+ * "hybrid" when sources disagree; a boolean claim survives only when every
+ * source evidences it; ratios are the mean of the source values. With no
+ * sources there is no evidence, so nothing is claimed.
+ */
+export function aggregateMergedMaturity(sources: SourceMaturity[]): SourceMaturity {
+  const first = sources[0];
+  if (!first) {
+    return {
+      classification: "research_prototype",
+      hasCiWorkflows: false,
+      hasBenchmarks: false,
+      hasStrictTyping: false,
+      testToSourceRatio: 0,
+      experimentalMarkersPerKloc: 0,
+    };
+  }
+  const mean = (pick: (s: SourceMaturity) => number): number =>
+    Number((sources.reduce((sum, s) => sum + pick(s), 0) / sources.length).toFixed(2));
+  return {
+    classification: sources.every((s) => s.classification === first.classification)
+      ? first.classification
+      : "hybrid",
+    hasCiWorkflows: sources.every((s) => s.hasCiWorkflows),
+    hasBenchmarks: sources.every((s) => s.hasBenchmarks),
+    hasStrictTyping: sources.every((s) => s.hasStrictTyping),
+    testToSourceRatio: mean((s) => s.testToSourceRatio),
+    experimentalMarkersPerKloc: mean((s) => s.experimentalMarkersPerKloc),
+  };
 }
 
 export interface ResolvedMergedCitation {
