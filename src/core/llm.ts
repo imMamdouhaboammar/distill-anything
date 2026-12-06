@@ -103,19 +103,55 @@ function sanitizeSchemaForCodex(node: unknown): unknown {
   if (Array.isArray(node)) return node.map(sanitizeSchemaForCodex);
   const parsedObj = JsonRecordSchema.safeParse(node);
   if (!parsedObj.success) return node;
-  const obj: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(parsedObj.data)) {
-    if (k === "$schema") continue;
-    obj[k] = sanitizeSchemaForCodex(v);
+  const { $schema: _metaSchema, default: _runtimeDefault, ...obj } = parsedObj.data;
+  for (const keyword of ["items", "anyOf", "allOf", "oneOf"] as const) {
+    if (obj[keyword] !== undefined) obj[keyword] = sanitizeSchemaForCodex(obj[keyword]);
   }
-  if (obj.type === "object") {
+  const propsParsed = JsonRecordSchema.safeParse(obj.properties);
+  if (obj.type === "object" || propsParsed.success) {
     obj.additionalProperties = false;
-    const propsParsed = JsonRecordSchema.safeParse(obj.properties);
     if (propsParsed.success) {
+      const originallyRequired = new Set(Array.isArray(obj.required) ? obj.required : []);
+      obj.properties = Object.fromEntries(
+        Object.entries(propsParsed.data).map(([key, schema]) => {
+          const wire = sanitizeSchemaForCodex(schema);
+          // A null branch admits null without weakening enum/const constraints on present values.
+          return [key, originallyRequired.has(key) ? wire : { anyOf: [wire, { type: "null" }] }];
+        }),
+      );
       obj.required = Object.keys(propsParsed.data);
     }
   }
   return obj;
+}
+
+/** Convert wire-only nulls back to absent values; the original Zod schema decides whether null is real data. */
+function normalizeCodexValue(value: unknown, schema: z.ZodTypeAny): unknown {
+  if (value === null || value === undefined) return value;
+  if (schema instanceof z.ZodOptional || schema instanceof z.ZodNullable) {
+    return normalizeCodexValue(value, schema.unwrap());
+  }
+  if (schema instanceof z.ZodDefault) return normalizeCodexValue(value, schema.removeDefault());
+  if (schema instanceof z.ZodArray && Array.isArray(value)) {
+    return value.map((item) => normalizeCodexValue(item, schema.element));
+  }
+  if (schema instanceof z.ZodObject && typeof value === "object" && !Array.isArray(value)) {
+    const fields: Record<string, z.ZodTypeAny> = schema.shape;
+    const entries: Array<[string, unknown]> = [];
+    for (const [key, entry] of Object.entries(value)) {
+      const field = Object.hasOwn(fields, key) ? fields[key] : undefined;
+      if (entry === null && field?.isOptional() && !field.isNullable()) continue;
+      entries.push([key, field ? normalizeCodexValue(entry, field) : entry]);
+    }
+    return Object.fromEntries(entries);
+  }
+  if (schema instanceof z.ZodUnion || schema instanceof z.ZodDiscriminatedUnion) {
+    for (const variant of schema.options as z.ZodTypeAny[]) {
+      const normalized = normalizeCodexValue(value, variant);
+      if (variant.safeParse(normalized).success) return normalized;
+    }
+  }
+  return value;
 }
 
 export function buildCodexExecArgs(params: {
@@ -263,7 +299,7 @@ export async function callStructuredLlm<T extends z.ZodTypeAny>(
   // SAFETY: zodToJsonSchema always returns a JSON Schema object for any ZodTypeAny input.
   const jsonSchema = zodToJsonSchema(params.schema, { $refStrategy: "none" }) as Record<string, unknown>;
   const { text, cost } = await executeCodexCall({ ...params, jsonSchema });
-  const parsed = params.schema.parse(JSON.parse(text));
+  const parsed = params.schema.parse(normalizeCodexValue(JSON.parse(text), params.schema));
   return { object: parsed, cost };
 }
 
