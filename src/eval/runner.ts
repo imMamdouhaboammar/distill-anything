@@ -20,6 +20,10 @@ export const EvalSuiteSchema = z.object({
 export type EvalTask = z.infer<typeof EvalTaskSchema>;
 export type EvalSuite = z.infer<typeof EvalSuiteSchema>;
 
+/** Documented suite composition (docs/specs/05 §4.1): a qualifying ship evaluation must exercise both task classes. */
+export const MIN_POSITIVE_TASKS = 3;
+export const MIN_NEGATIVE_TASKS = 2;
+
 const EvalJudgeSchema = z.object({
   controlScore: z.number().int().min(1).max(5),
   treatmentScore: z.number().int().min(1).max(5),
@@ -135,8 +139,13 @@ ${treatment.text}`;
     });
   }
 
+  // Partial suites (missing a task class or below the documented counts) are
+  // reported but can never qualify as a passing ship evaluation.
+  const hasQualifyingCoverage =
+    positiveTotal >= MIN_POSITIVE_TASKS && negativeTotal >= MIN_NEGATIVE_TASKS;
   const passedShipCriteria =
-    (positiveTotal === 0 || positiveWins >= Math.ceil((positiveTotal * 2) / 3)) &&
+    hasQualifyingCoverage &&
+    positiveWins >= Math.ceil((positiveTotal * 2) / 3) &&
     negativePasses === negativeTotal;
 
   return {
