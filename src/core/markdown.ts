@@ -1,10 +1,23 @@
-/**
- * Extracts the body of a `## <heading>` section from Markdown, stopping at the
- * next `## ` heading or the absolute end of input. Returns "" when absent.
- */
+/** Extracts a level-two section without interpreting headings inside fenced code. */
 export function extractMarkdownSection(md: string, heading: string): string {
-  const escaped = heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  // (?![\s\S]) is the absolute end-of-input anchor; \Z is a literal "Z" in JS regex.
-  const re = new RegExp(`^## ${escaped}\\s*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, "m");
-  return md.match(re)?.[1]?.trim() ?? "";
+  const body: string[] = [];
+  let collecting = false;
+  let fence: string | undefined;
+  for (const line of md.split(/\r?\n/)) {
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line)?.[1];
+      if (close && close[0] === fence[0] && close.length >= fence.length) fence = undefined;
+    } else {
+      const open = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+      if (open?.[1] && (open[1][0] === "~" || !open[2]?.includes("`"))) {
+        fence = open[1];
+      } else if (line.startsWith("## ")) {
+        if (collecting) break;
+        collecting = line.trimEnd() === `## ${heading}`;
+        continue;
+      }
+    }
+    if (collecting) body.push(line);
+  }
+  return body.join("\n").trim();
 }

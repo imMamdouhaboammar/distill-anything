@@ -74,6 +74,7 @@ export async function runNoveltyGate(params: {
   codexPath?: string | undefined;
   budget: BudgetLedger;
   minNovelty?: number;
+  groundingVerified: boolean;
 }, evaluate: NoveltyEvaluation = defaultEvaluation): Promise<{ kept: VerifiedPattern[]; dropped: DroppedPatternLog[] }> {
   const judgeTemplate = loadPromptTemplate("novelty-judge.md");
   const minNovelty = params.minNovelty ?? 3;
@@ -126,7 +127,7 @@ export async function runNoveltyGate(params: {
     if (keep) {
       kept.push({
         pattern: ev.pattern,
-        groundingVerified: true,
+        groundingVerified: params.groundingVerified,
         blindBaselineSummary: ev.blindBaseline,
         audit,
       });
