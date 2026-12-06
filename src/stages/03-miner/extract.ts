@@ -5,6 +5,7 @@ import type { BudgetLedger } from "../../core/budget";
 import type { ReasoningEffort } from "../../core/config";
 import { callStructuredLlm } from "../../core/llm";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
+import { formatCommitBlock } from "../02-signals/git-miner";
 import { groundCandidatePatterns } from "./grounder";
 
 export class GroundingFailureError extends Error {
@@ -35,12 +36,7 @@ function buildMinerUserPrompt(bundle: SignalBundle, groundingFeedback?: string):
 
   const commitsSection =
     bundle.commits.length > 0
-      ? bundle.commits
-          .map(
-            (c) =>
-              `### Commit ${c.sha.slice(0, 8)} (${c.date}): ${c.subject}\n${c.body ? `${c.body}\n` : ""}\`\`\`diff\n${c.diff}\n\`\`\``,
-          )
-          .join("\n\n")
+      ? bundle.commits.map((c) => formatCommitBlock(c)).join("\n\n")
       : "_No high-signal git commits available._";
 
   return renderTemplate(userTemplate, {

@@ -18,6 +18,17 @@ const FALLBACK_EXCLUDE_REGEX =
 const EXCLUDED_DIFF_FILE_REGEX =
   /(?:package-lock\.json|bun\.lockb?|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock|go\.sum|\.snap(?:\.|$)|\.generated\.|\.min\.(?:js|css)$|\.bundle\.js$|(?:^|\/)(?:dist|build|\.next)\/)/i;
 
+/** Serializes a commit into the exact block the Stage 3 miner prompt embeds. */
+export function formatCommitBlock(commit: {
+  sha: string;
+  date: string;
+  subject: string;
+  body: string;
+  diff: string;
+}): string {
+  return `### Commit ${commit.sha.slice(0, 8)} (${commit.date}): ${commit.subject}\n${commit.body ? `${commit.body}\n` : ""}\`\`\`diff\n${commit.diff}\n\`\`\``;
+}
+
 function runGit(args: string[], cwd: string): string {
   const proc = Bun.spawnSync(["git", ...args], {
     cwd,
@@ -191,15 +202,28 @@ export function mineHighSignalCommits(params: {
     const remaining = params.tokenBudget - usedTokens;
     if (remaining < 200) break;
 
-    const { text: diff } = truncateToTokens(cleanedDiff, Math.min(remaining, 2500));
-    const tokenCount = countTokens(diff);
-    if (tokenCount <= 0) continue;
+    // Budget the full serialized commit block: the miner prompt also embeds
+    // the header, subject, and body, so they count against the cap too.
+    // Shrink the diff first, then the body, until the whole block fits.
+    const cap = Math.min(remaining, 2500);
+    let body = c.body;
+    let diff = truncateToTokens(cleanedDiff, cap).text;
+    let tokenCount = countTokens(formatCommitBlock({ ...c, body, diff }));
+    while (tokenCount > cap && diff.length > 0) {
+      diff = truncateToTokens(diff, Math.max(0, countTokens(diff) - (tokenCount - cap))).text;
+      tokenCount = countTokens(formatCommitBlock({ ...c, body, diff }));
+    }
+    while (tokenCount > cap && body.length > 0) {
+      body = truncateToTokens(body, Math.max(0, countTokens(body) - (tokenCount - cap))).text;
+      tokenCount = countTokens(formatCommitBlock({ ...c, body, diff }));
+    }
+    if (tokenCount <= 0 || tokenCount > cap) continue;
 
     selected.push({
       sha: c.sha,
       date: c.date,
       subject: c.subject,
-      body: c.body,
+      body,
       score: c.score,
       tokenCount,
       diff,
