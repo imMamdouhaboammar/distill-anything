@@ -10,7 +10,7 @@ import { countTokens, formatNumberedLines, truncateToTokens } from "../../core/t
 import { CandidatePatternSchema, type CandidatePattern } from "../../schemas/pattern";
 import type { VerifiedPattern } from "../../schemas/novelty";
 import type { RepoProfile } from "../../schemas/repo-profile";
-import { DistillReportSchema, type DistillReport, type UpdateHistoryEntry } from "../../schemas/report";
+import { DistillReportSchema, type DistillReport, type DroppedPatternLog, type UpdateHistoryEntry } from "../../schemas/report";
 import { groundCandidatePatterns } from "../03-miner/grounder";
 import { runNoveltyGate } from "../04-novelty/judge";
 import { renderPatternFile } from "../05-compiler/render-pattern";
@@ -348,6 +348,8 @@ export async function applyIncrementalDecisions(params: {
 
   const finalPatterns: Array<{ vp: VerifiedPattern; preservedMarkdown?: string }> = [];
   const replacementCandidates: CandidatePattern[] = [];
+  const updateDropped: DroppedPatternLog[] = [];
+  let failedCandidates = 0;
 
   for (const rec of existing) {
     const dep = depMap.get(rec.patternId);
@@ -361,13 +363,30 @@ export async function applyIncrementalDecisions(params: {
 
     const promo = promoMap.get(rec.patternId);
     if (promo) {
+      let updatedCitation: CandidatePattern["citations"][number] | undefined;
+      if (promo.updatedCitation) {
+        const { filePath, startLine, endLine, verbatimSnippet } = promo.updatedCitation;
+        const probe = { ...rec.verifiedPattern.pattern, citations: [{ filePath, startLine, endLine, verbatimSnippet }] };
+        const grounded = groundCandidatePatterns([probe], params.analysisRoot);
+        updatedCitation = grounded.groundedPatterns[0]?.citations[0];
+        if (!updatedCitation) {
+          updateDropped.push({
+            patternId: rec.patternId,
+            title: rec.title,
+            stage: "grounder",
+            reason: `Promotion rejected: updated citation failed grounding (${grounded.dropped[0]?.reason ?? "no valid citations"})`,
+          });
+          finalPatterns.push({ vp: rec.verifiedPattern, preservedMarkdown: rec.rawMarkdown });
+          continue;
+        }
+      }
       const updatedVp: VerifiedPattern = {
         ...rec.verifiedPattern,
         pattern: {
           ...rec.verifiedPattern.pattern,
           maturityTag: "production_proven",
-          citations: promo.updatedCitation
-            ? [promo.updatedCitation, ...rec.verifiedPattern.pattern.citations.slice(1)]
+          citations: updatedCitation
+            ? [updatedCitation, ...rec.verifiedPattern.pattern.citations.slice(1)]
             : rec.verifiedPattern.pattern.citations,
         },
       };
@@ -383,6 +402,8 @@ export async function applyIncrementalDecisions(params: {
   const allNewCandidates = [...params.decisions.additions, ...replacementCandidates];
   if (allNewCandidates.length > 0) {
     const grounded = groundCandidatePatterns(allNewCandidates, params.analysisRoot);
+    failedCandidates = grounded.groundingFailures;
+    updateDropped.push(...grounded.dropped);
     let verifiedAdditions: VerifiedPattern[] = [];
 
     if (params.skipNovelty) {
@@ -410,6 +431,7 @@ export async function applyIncrementalDecisions(params: {
         groundingVerified: true,
       });
       verifiedAdditions = novelty.kept;
+      updateDropped.push(...novelty.dropped);
     }
 
     for (const vp of verifiedAdditions) {
@@ -453,6 +475,9 @@ export async function applyIncrementalDecisions(params: {
   const updatedReport: DistillReport = {
     ...params.report,
     profile: updatedProfile,
+    totalCandidatesExtracted: params.report.totalCandidatesExtracted + allNewCandidates.length,
+    groundingFailures: params.report.groundingFailures + failedCandidates,
+    patternsDropped: [...params.report.patternsDropped, ...updateDropped],
     patternsKept: finalPatterns.length,
     costs: [...params.report.costs, ...params.budget.getEntries()],
     totalCostUsd: Number((params.report.totalCostUsd + params.budget.getTotalCostUsd()).toFixed(6)),
