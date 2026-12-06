@@ -13,8 +13,9 @@ Score `noveltyScore` strictly based on what the candidate adds *beyond* an idiom
 **Penalty Rule:** If the core mechanism is a standard language idiom, cap `noveltyScore` at **3** even if the surrounding business logic is clean.
 
 Verdict Rule:
-- Set `verdict = "keep"` ONLY IF `noveltyScore >= 4` AND `transferabilityScore >= 3` AND `antiTriggerQuality != "weak"`.
+- Set `verdict = "keep"` ONLY IF `noveltyScore >= {{minNovelty}}` AND `transferabilityScore >= 3` AND `antiTriggerQuality != "weak"`.
 - Otherwise set `verdict = "drop"`.
+- The deterministic gate makes the final keep/drop decision from these numeric scores at the configured threshold ({{minNovelty}}); if your verdict disagrees with that rule, the gate's decision governs and the recorded verdict is normalized to it.
 
 ---
 Problem Statement:

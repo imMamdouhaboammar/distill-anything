@@ -78,6 +78,7 @@ export async function runNoveltyGate(params: {
     });
 
     const prompt = renderTemplate(judgeTemplate, {
+      minNovelty: String(minNovelty),
       problemStatement: pattern.problemStatement,
       blindBaseline,
       title: pattern.title,
@@ -108,20 +109,23 @@ export async function runNoveltyGate(params: {
   const dropped: DroppedPatternLog[] = [];
 
   for (const ev of evaluations) {
-    if (passesNoveltyThreshold(ev.audit, minNovelty)) {
+    const keep = passesNoveltyThreshold(ev.audit, minNovelty);
+    // The deterministic gate governs: normalize the recorded verdict so the audit trail agrees with the threshold decision.
+    const audit: NoveltyJudgeOutput = { ...ev.audit, verdict: keep ? "keep" : "drop" };
+    if (keep) {
       kept.push({
         pattern: ev.pattern,
         groundingVerified: true,
         blindBaselineSummary: ev.blindBaseline,
-        audit: ev.audit,
+        audit,
       });
     } else {
       dropped.push({
         patternId: ev.pattern.id,
         title: ev.pattern.title,
         stage: "novelty_gate",
-        reason: ev.audit.reasoning,
-        noveltyScore: ev.audit.noveltyScore,
+        reason: audit.reasoning,
+        noveltyScore: audit.noveltyScore,
       });
     }
   }
