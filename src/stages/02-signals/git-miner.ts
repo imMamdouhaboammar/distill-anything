@@ -1,11 +1,14 @@
 import type { SignalCommit } from "../../schemas/signal-bundle";
 import { countTokens, truncateToTokens } from "../../core/tokens";
 
+// Keyword stems carry explicit inflection suffixes so full forms
+// (optimize/optimization, concurrency, architecture, allocation,
+// idempotency, performance) match while unrelated substrings do not.
 const HIGH_SIGNAL_REGEX =
-  /\b(perf|optimi[sz]|race|deadlock|lock-?free|zero-?copy|memory|leak|cache|concurren|async|refactor|architect|invariant|edge[- ]case|retry|backpressure|stream|pool|alloc|latency|throughput|batch|rbac|auth|tenant|namespace|routing|schema|migration|timeout|isolation|fallback|idempoten|circuit[- ]breaker|quota)\b/i;
+  /\b(perf(?:ormance)?|optimi[sz](?:e|es|ed|ing|ation|ations)?|race|deadlock|lock-?free|zero-?copy|memory|leak|cache|concurren(?:t|tly|cy)?|async|refactor|architect(?:s|ure|ural|urally)?|invariant|edge[- ]case|retry|backpressure|stream|pool|alloc(?:ation|ations|ated|ating|ator|ators)?|latency|throughput|batch|rbac|auth|tenant|namespace|routing|schema|migration|timeout|isolation|fallback|idempoten(?:t|tly|cy)?|circuit[- ]breaker|quota)\b/i;
 
 const HIGH_WEIGHT_REGEX =
-  /\b(perf|optimi[sz]|race|deadlock|lock-?free|zero-?copy|memory|leak|concurren|invariant|backpressure|alloc|latency|throughput|rbac|isolation|idempoten|circuit[- ]breaker|timeout)\b/gi;
+  /\b(perf(?:ormance)?|optimi[sz](?:e|es|ed|ing|ation|ations)?|race|deadlock|lock-?free|zero-?copy|memory|leak|concurren(?:t|tly|cy)?|invariant|backpressure|alloc(?:ation|ations|ated|ating|ator|ators)?|latency|throughput|rbac|isolation|idempoten(?:t|tly|cy)?|circuit[- ]breaker|timeout)\b/gi;
 
 const VERSION_BUMP_REGEX = /^(chore\(release\)|bump version|release v?\d)/i;
 
