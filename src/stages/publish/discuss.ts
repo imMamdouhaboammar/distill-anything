@@ -359,7 +359,7 @@ export function openSkillDiscussion(params: {
     const [owner, name] = repoSlug.split("/");
     if (!owner || !name) continue;
 
-    const repoData = runGraphql(REPO_DISCUSSIONS_QUERY, { owner, name }) as {
+    let repoData: {
       data?: {
         repository?: {
           id?: string;
@@ -368,6 +368,17 @@ export function openSkillDiscussion(params: {
         } | null;
       };
     };
+    try {
+      repoData = runGraphql(REPO_DISCUSSIONS_QUERY, { owner, name }) as typeof repoData;
+    } catch (err) {
+      // A failed read-only lookup must not abort auto fallback; an explicit
+      // single-target selection keeps the original error instead.
+      if (candidates.length === 1) throw err;
+      failures.push(
+        `${repoSlug}: lookup failed (${err instanceof Error ? err.message : String(err)})`,
+      );
+      continue;
+    }
 
     const repo = repoData.data?.repository;
     if (!repo?.id) {
