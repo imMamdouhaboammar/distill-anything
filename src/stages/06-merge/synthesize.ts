@@ -24,7 +24,7 @@ import {
   type DroppedPatternLog,
   type GroundingMode,
 } from "../../schemas/report";
-import { PatternCategorySchema, MaturityTagSchema } from "../../schemas/pattern";
+import { PatternCategorySchema, MaturityTagSchema, findDuplicatePatternIds } from "../../schemas/pattern";
 import type { RepoProfile } from "../../schemas/repo-profile";
 
 const SKILL_INDEX_HARD_CAP = 1200;
@@ -275,6 +275,25 @@ export function loadDistilledSkills(inputs: string[]): LoadedSkill[] {
     const parsedPatterns = patternFiles.map((f) =>
       parsePatternMarkdown(readFileSync(join(patternsDir, f), "utf8"), report, f, rulesByTitle),
     );
+
+    const duplicateIds = findDuplicatePatternIds(parsedPatterns.map((p) => p.patternId));
+    if (duplicateIds.length > 0) {
+      const firstFileById = new Map<string, string>();
+      const collisions: string[] = [];
+      parsedPatterns.forEach((p, i) => {
+        if (!duplicateIds.includes(p.patternId)) return;
+        const first = firstFileById.get(p.patternId);
+        if (first) {
+          collisions.push(`"${p.patternId}" in files "${first}" and "${patternFiles[i]}"`);
+        } else {
+          firstFileById.set(p.patternId, patternFiles[i] ?? "");
+        }
+      });
+      throw new MergeInputError(
+        `Skill "${report.profile.skillSlug}" in "${dir}" contains duplicate pattern ID(s): ${collisions.join("; ")}. ` +
+          "Pattern IDs must be unique within a skill.",
+      );
+    }
 
     // Distinct inputs can share a display slug; give each input a unique stable
     // source identity so slug+patternId index keys never collide across inputs.
@@ -584,6 +603,24 @@ export function compileMergedPlaybook(params: {
   groundingMode: GroundingMode;
 } {
   const groundingMode = resolveMergedGroundingMode(params.loadedSkills);
+  const duplicatePlanIds = findDuplicatePatternIds(params.synthesis.mergedPatterns.map((p) => p.id));
+  if (duplicatePlanIds.length > 0) {
+    throw new MergeInputError(
+      `Duplicate pattern ID(s) in merged synthesis output: ${duplicatePlanIds.map((d) => `"${d}"`).join(", ")}. ` +
+        "Pattern IDs must be unique within a skill.",
+    );
+  }
+  for (const skill of params.loadedSkills) {
+    const duplicateLoadedIds = findDuplicatePatternIds(skill.patterns.map((p) => p.patternId));
+    if (duplicateLoadedIds.length > 0) {
+      throw new MergeInputError(
+        `Duplicate pattern ID(s) in loaded skill "${skill.report.profile.skillSlug}": ${duplicateLoadedIds
+          .map((d) => `"${d}"`)
+          .join(", ")}. Pattern IDs must be unique within a skill.`,
+      );
+    }
+  }
+
   const effectiveMax = Math.min(Math.max(1, params.maxPatterns), 15);
   const patternIndex = new Map<string, LoadedSkillPattern>();
   for (const skill of params.loadedSkills) {

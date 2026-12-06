@@ -71,6 +71,35 @@ export const PatternMiningOutputSchema = z.object({
   patterns: z.array(CandidatePatternSchema).min(1).max(12),
 });
 
+/** Returns each pattern ID that occurs more than once, in order of first repetition. */
+export function findDuplicatePatternIds(ids: readonly string[]): string[] {
+  const seen = new Set<string>();
+  const duplicates = new Set<string>();
+  for (const id of ids) {
+    if (seen.has(id)) duplicates.add(id);
+    seen.add(id);
+  }
+  return [...duplicates];
+}
+
+/**
+ * Throws with diagnostic context when any pattern ID occurs more than once.
+ * Pattern IDs key merge indexing and incremental update decisions, so a
+ * duplicate makes evidence and decisions ambiguous. Enforced at pipeline
+ * boundaries rather than via Zod refinements: the mining/merge/update
+ * schemas are converted with zodToJsonSchema for Codex structured output,
+ * and any refinement silently empties the generated JSON schema.
+ */
+export function assertUniquePatternIds(ids: readonly string[], context: string): void {
+  const duplicates = findDuplicatePatternIds(ids);
+  if (duplicates.length > 0) {
+    throw new Error(
+      `Duplicate pattern ID(s) in ${context}: ${duplicates.map((d) => `"${d}"`).join(", ")}. ` +
+        "Pattern IDs must be unique within a skill.",
+    );
+  }
+}
+
 export type EvidenceCitation = z.infer<typeof EvidenceCitationSchema>;
 export type PatternCategory = z.infer<typeof PatternCategorySchema>;
 export type CandidatePattern = z.infer<typeof CandidatePatternSchema>;

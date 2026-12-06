@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve, sep } from "node:path";
-import type { CandidatePattern, EvidenceCitation } from "../../schemas/pattern";
+import { assertUniquePatternIds, type CandidatePattern, type EvidenceCitation } from "../../schemas/pattern";
 import type { DroppedPatternLog } from "../../schemas/report";
 import { isDocumentationFilePath, isTestFilePath } from "../01-ingest";
 
@@ -151,6 +151,10 @@ export function groundCandidatePatterns(
   analysisRoot: string,
   options?: { requireSourceCitation?: boolean },
 ): GroundingResult {
+  assertUniquePatternIds(
+    patterns.map((p) => p.id),
+    "candidate patterns",
+  );
   const requireSource = options?.requireSourceCitation ?? false;
   const groundedPatterns: CandidatePattern[] = [];
   const dropped: DroppedPatternLog[] = [];

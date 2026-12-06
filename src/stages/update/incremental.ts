@@ -305,6 +305,24 @@ function validateIncrementalDecisions(
     }
   }
 
+  const firstFileById = new Map<string, string>();
+  for (const { patternId, filename } of existing) {
+    const first = firstFileById.get(patternId);
+    if (first) problems.push(`Duplicate pattern ID "${patternId}" in files "${first}" and "${filename}"`);
+    firstFileById.set(patternId, filename);
+  }
+  const deprecatedIds = new Set(decisions.deprecations.map((d) => d.patternId));
+  const occupiedIds = new Set([...existingIds].filter((id) => !deprecatedIds.has(id)));
+  for (const candidate of [
+    ...decisions.additions,
+    ...decisions.deprecations.flatMap((d) => d.replacementPattern ? [d.replacementPattern] : []),
+  ]) {
+    if (occupiedIds.has(candidate.id)) {
+      problems.push(`Duplicate pattern ID "${candidate.id}" in new or surviving patterns`);
+    }
+    occupiedIds.add(candidate.id);
+  }
+
   if (problems.length > 0) {
     throw new Error(`Invalid incremental update decisions; no changes were applied: ${problems.join("; ")}`);
   }
