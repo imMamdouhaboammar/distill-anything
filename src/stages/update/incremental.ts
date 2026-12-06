@@ -7,7 +7,7 @@ import { callStructuredLlm } from "../../core/llm";
 import { extractMarkdownSection } from "../../core/markdown";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { countTokens, formatNumberedLines, truncateToTokens } from "../../core/tokens";
-import { CandidatePatternSchema, type CandidatePattern } from "../../schemas/pattern";
+import { CandidatePatternSchema, EvidenceCitationSchema, type CandidatePattern } from "../../schemas/pattern";
 import type { VerifiedPattern } from "../../schemas/novelty";
 import type { RepoProfile } from "../../schemas/repo-profile";
 import { DistillReportSchema, type DistillReport, type DroppedPatternLog, type UpdateHistoryEntry } from "../../schemas/report";
@@ -206,25 +206,34 @@ function loadExistingPatterns(patternsDir: string, groundingMode: DistillReport[
     const noveltyScore = auditMatch?.[1] ? Number(auditMatch[1]) : 4;
     const transferabilityScore = auditMatch?.[2] ? Number(auditMatch[2]) : 4;
 
+    const section = (h: string) => extractMarkdownSection(rawMarkdown, h);
+    const unverifiedEvidence = section("Unverified Source Evidence");
+    const evidence = unverifiedEvidence || section("Verified Source Evidence");
     const citedFiles: string[] = [];
     const citations: CandidatePattern["citations"] = [];
     const citRe = /\*\*`([^`]+)`\s+\(Lines\s+(\d+)[–-](\d+)\)\*\*(?:\s+·\s+Commit\s+`([^`]+)`)?[^\n]*\n(`{3,})([^\n]*)\n([\s\S]*?)\n\5[ \t]*(?=\n|$)/g;
-    for (const m of rawMarkdown.matchAll(citRe)) {
+    for (const m of evidence.matchAll(citRe)) {
       const fp = m[1]?.trim();
       if (!fp) continue;
       citedFiles.push(fp);
       const cit: CandidatePattern["citations"][number] = {
         filePath: fp,
-        startLine: Number(m[2]) || 1,
-        endLine: Number(m[3]) || 1,
-        verbatimSnippet: m[7] ?? "code",
+        startLine: Number(m[2]),
+        endLine: Number(m[3]),
+        verbatimSnippet: m[7] ?? "",
       };
       const sha = m[4]?.trim();
       if (sha) cit.commitSha = sha;
-      citations.push(cit);
+      const parsed = EvidenceCitationSchema.safeParse(cit);
+      if (!parsed.success || cit.endLine < cit.startLine) {
+        throw new Error(`Existing pattern "${filename}" has malformed source evidence; repair it before updating.`);
+      }
+      citations.push(parsed.data);
     }
 
-    const section = (h: string) => extractMarkdownSection(rawMarkdown, h);
+    if (citations.length === 0) {
+      throw new Error(`Existing pattern "${filename}" has no parseable source evidence; repair it before updating.`);
+    }
     const bullets = (s: string) =>
       s.split("\n").map((l) => l.trim()).filter((l) => /^[*|-]\s+/.test(l)).map((l) => l.replace(/^[*|-]\s+/, "").trim());
 
@@ -244,9 +253,9 @@ function loadExistingPatterns(patternsDir: string, groundingMode: DistillReport[
         tradeOffs: bullets(section("Trade-Offs")).length > 0 ? bullets(section("Trade-Offs")) : ["Trade-off noted."],
         whenToApply: bullets(section("When to Apply")).length > 0 ? bullets(section("When to Apply")) : ["When applicable."],
         antiTriggers: bullets(section("Anti-Triggers (Do NOT Apply When)")).length > 0 ? bullets(section("Anti-Triggers (Do NOT Apply When)")) : ["Trivial scripts."],
-        citations: citations.length > 0 ? citations : [{ filePath: "src/index.ts", startLine: 1, endLine: 1, verbatimSnippet: "placeholder" }],
+        citations,
       },
-      groundingVerified: groundingMode !== "ungrounded_notes" && !section("Unverified Source Evidence"),
+      groundingVerified: groundingMode !== "ungrounded_notes" && !unverifiedEvidence,
       blindBaselineSummary: "Preserved from prior distillation.",
       audit: {
         noveltyScore,
