@@ -94,9 +94,20 @@ function runGit(args: string[], cwd: string): { stdout: string; stderr: string; 
   };
 }
 
+function remoteBranchExists(repoUrl: string, branch: string, cwd: string): boolean {
+  const probe = runGit(["ls-remote", "--exit-code", repoUrl, `refs/heads/${branch}`], cwd);
+  return probe.status === 0;
+}
+
 function ensureWorkTree(repoUrl: string, branch: string, workDir: string): void {
   if (existsSync(join(workDir, ".git"))) {
-    const fetch = runGit(["fetch", "origin", branch, "--depth", "1"], workDir);
+    // A single-branch shallow clone's configured refspec covers only its original
+    // branch, so fetch the target into an explicit remote-tracking ref; a bare
+    // `fetch origin <branch>` updates only FETCH_HEAD and checkout then fails.
+    const fetch = runGit(
+      ["fetch", "origin", `+refs/heads/${branch}:refs/remotes/origin/${branch}`, "--depth", "1"],
+      workDir,
+    );
     if (fetch.status === 0) {
       const checkout = runGit(["checkout", "-B", branch, `origin/${branch}`], workDir);
       if (checkout.status !== 0) {
@@ -104,12 +115,23 @@ function ensureWorkTree(repoUrl: string, branch: string, workDir: string): void 
       }
       return;
     }
+    // A missing branch must fail cleanly, not wipe the cache and re-clone the default branch.
+    if (!remoteBranchExists("origin", branch, workDir)) {
+      throw new PublishError(
+        `Publish branch "${branch}" does not exist on ${repoUrl}: ${fetch.stderr}`,
+      );
+    }
     rmSync(workDir, { recursive: true, force: true });
   }
 
   mkdirSync(workDir, { recursive: true });
   const clone = runGit(["clone", "--depth", "1", "--branch", branch, repoUrl, workDir], workDir);
   if (clone.status !== 0) {
+    if (!remoteBranchExists(repoUrl, branch, resolve(workDir, ".."))) {
+      throw new PublishError(
+        `Publish branch "${branch}" does not exist on ${repoUrl}: ${clone.stderr}`,
+      );
+    }
     const fallback = runGit(["clone", repoUrl, workDir], workDir);
     if (fallback.status !== 0) {
       throw new PublishError(`Failed to clone ${repoUrl}: ${clone.stderr || fallback.stderr}`);
