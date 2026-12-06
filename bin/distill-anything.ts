@@ -559,6 +559,9 @@ async function runRepoIncrementalUpdate(
 
   if (inc.status === "up_to_date") {
     reporter.info(`No new commits since ${inc.headSha.slice(0, 8)}.`);
+    if (options.json) {
+      console.log(JSON.stringify({ status: "up_to_date", headSha: inc.headSha }, null, 2));
+    }
     return 0;
   }
   if (inc.status === "docs_only") {
