@@ -8,6 +8,7 @@ import type { SignalBundle } from "../../schemas/signal-bundle";
 import {
   GitHubRepoSummarySchema,
   type GitHubRepoSummary,
+  type OrgScanDiscovery,
   type OrgScanRepoResult,
   type OrgScanReport,
 } from "../../schemas/org-scan";
@@ -28,6 +29,7 @@ export interface OrgScanOptions {
 }
 
 const DEFAULT_CLONE_TIMEOUT_MS = 45_000;
+export const ORG_SCAN_MAX_PAGES = 5;
 /** Per-request deadline for GitHub repository-list requests during org discovery. */
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 
@@ -132,22 +134,25 @@ export function computeSignalDensityScore(bundle: SignalBundle): number {
   return Number(Math.max(0, raw).toFixed(2));
 }
 
-async function fetchOrgRepos(
+export async function fetchOrgRepos(
   org: string,
   options: OrgScanOptions,
   token: string | null,
 ): Promise<{
   candidates: GitHubRepoSummary[];
   skippedOversizedRepos: Array<{ name: string; fullName: string; sizeMb: number }>;
+  discovery: OrgScanDiscovery;
 }> {
   const collected: GitHubRepoSummary[] = [];
-  const maxPages = 5;
+  let pagesFetched = 0;
+  let hasNextPage = false;
+  let terminationReason: OrgScanDiscovery["terminationReason"] = "exhausted";
   const maxSizeMb = options.maxSizeMb ?? 150;
   // Each page request carries its own deadline, so total discovery time is
-  // bounded by maxPages * requestTimeoutMs even if GitHub stalls.
+  // bounded by ORG_SCAN_MAX_PAGES * requestTimeoutMs even if GitHub stalls.
   const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
 
-  for (let page = 1; page <= maxPages; page++) {
+  for (let page = 1; page <= ORG_SCAN_MAX_PAGES; page++) {
     const url =
       `https://api.github.com/orgs/${encodeURIComponent(org)}/repos` +
       `?sort=pushed&direction=desc&per_page=100&page=${page}`;
@@ -163,7 +168,7 @@ async function fetchOrgRepos(
     // cannot hang discovery after headers arrive.
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), requestTimeoutMs);
-    let raw: unknown[];
+    let raw: unknown;
     try {
       const res = await fetch(url, { headers, signal: controller.signal });
       if (!res.ok) {
@@ -179,7 +184,11 @@ async function fetchOrgRepos(
         throw new Error(`GitHub API error (${res.status}): ${await res.text()}`);
       }
 
-      raw = (await res.json()) as unknown[];
+      // GitHub's Link metadata is authoritative, even on a full last page.
+      // Continue using the locally constructed endpoint, not a URL from the header.
+      hasNextPage = /;\s*rel\s*=\s*"next"/i.test(res.headers.get("link") ?? "");
+      raw = await res.json();
+      pagesFetched += 1;
     } catch (err) {
       if (controller.signal.aborted) {
         throw new Error(
@@ -190,7 +199,7 @@ async function fetchOrgRepos(
     } finally {
       clearTimeout(timer);
     }
-    if (!Array.isArray(raw) || raw.length === 0) break;
+    if (!Array.isArray(raw)) throw new Error("GitHub repository listing did not return an array.");
 
     for (const item of raw) {
       const parsed = GitHubRepoSummarySchema.safeParse(item);
@@ -200,9 +209,12 @@ async function fetchOrgRepos(
     }
 
     const matchingSoFar = filterOrgRepos(collected, { ...options, maxSizeMb });
-    if (matchingSoFar.length >= options.limit || raw.length < 100) {
+    if (matchingSoFar.length >= options.limit) {
+      terminationReason = "limit_reached";
       break;
     }
+    if (!hasNextPage) break;
+    if (page === ORG_SCAN_MAX_PAGES) terminationReason = "page_ceiling";
   }
 
   const withoutSizeCap = filterOrgRepos(collected, { ...options, maxSizeMb: undefined, limit: Number.MAX_SAFE_INTEGER });
@@ -216,7 +228,11 @@ async function fetchOrgRepos(
     }));
 
   const candidates = filterOrgRepos(collected, { ...options, maxSizeMb });
-  return { candidates, skippedOversizedRepos };
+  return {
+    candidates,
+    skippedOversizedRepos,
+    discovery: { complete: terminationReason !== "page_ceiling", terminationReason, pagesFetched, hasNextPage },
+  };
 }
 
 async function cloneWithTimeout(
@@ -258,7 +274,7 @@ async function cloneWithTimeout(
   }
 }
 
-export async function scanOrganization(options: OrgScanOptions): Promise<OrgScanReport> {
+export async function scanOrganization(options: OrgScanOptions): Promise<OrgScanReport & { discovery: OrgScanDiscovery }> {
   const token = resolveGitHubToken();
   if (!token) {
     options.onWarn?.(
@@ -268,7 +284,12 @@ export async function scanOrganization(options: OrgScanOptions): Promise<OrgScan
 
   const maxSizeMb = options.maxSizeMb ?? 150;
   options.onInfo?.(`Fetching repositories for organization "${options.org}"...`);
-  const { candidates, skippedOversizedRepos } = await fetchOrgRepos(options.org, options, token);
+  const { candidates, skippedOversizedRepos, discovery } = await fetchOrgRepos(options.org, options, token);
+  if (!discovery.complete) {
+    options.onWarn?.(
+      `Repository discovery is incomplete: scanned ${discovery.pagesFetched} pages and reached the ${ORG_SCAN_MAX_PAGES}-page ceiling before exhausting organization "${options.org}". More matching repositories may exist beyond the scanned pages, so these results are partial.`,
+    );
+  }
   for (const skipped of skippedOversizedRepos) {
     options.onWarn?.(`Skipping oversized repo ${skipped.fullName} (${skipped.sizeMb} MB > --max-size-mb ${maxSizeMb}).`);
   }
@@ -410,7 +431,7 @@ export async function scanOrganization(options: OrgScanOptions): Promise<OrgScan
     .slice(0, 3)
     .map((r) => `distill-anything ${r.url}`);
 
-  const report: OrgScanReport = {
+  const report: OrgScanReport & { discovery: OrgScanDiscovery } = {
     version: "2.0",
     org: options.org,
     scannedAt: new Date().toISOString(),
@@ -424,6 +445,7 @@ export async function scanOrganization(options: OrgScanOptions): Promise<OrgScan
     },
     authenticated: Boolean(token),
     totalCandidatesFound: candidates.length,
+    discovery,
     repos: results,
     topRecommendations,
   };
@@ -440,6 +462,13 @@ export function formatOrgScanTable(report: OrgScanReport): string {
     `=== distill-anything scan-org: ${report.org} (${report.repos.length} repos) ===`,
     "",
   ];
+
+  if (report.discovery?.complete === false) {
+    lines.push(
+      `⚠ Incomplete discovery: reached the ${ORG_SCAN_MAX_PAGES}-page ceiling after ${report.discovery.pagesFetched} pages — more repositories may exist beyond the scanned pages; results are partial.`,
+      "",
+    );
+  }
 
   const headers = ["Rank", "Repo", "Language", "Maturity", "Top Signal Files", "Signal Score", "Est. Distill Cost"];
   const rows = report.repos.map((r) => [
