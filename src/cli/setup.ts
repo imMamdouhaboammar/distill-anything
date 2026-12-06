@@ -1,7 +1,10 @@
+import { renameSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import type { CodexDiscoveryResult, CodexModelInfo } from "../core/codex-discovery";
 import {
   ReasoningEffortSchema,
+  getConfigPath,
+  loadConfig,
   saveConfig,
   type DistillConfig,
   type ReasoningEffort,
@@ -110,6 +113,40 @@ export function resolveNonTtyDefaults(
     judgeModel: model,
     judgeReasoningEffort: resolveDefaultEffortForModel("low", model, availableModels),
   };
+}
+
+export type ConfigRecoveryResult =
+  | { action: "proceed"; existing: DistillConfig | null; backupPath?: string }
+  | { action: "abort" };
+
+// The config command is the repair path for a broken saved config, so it must
+// not die on loadConfig's throw: warn, ask, and only touch the file after the
+// user confirms (the invalid file is moved to a .bak backup first).
+export async function resolveConfigRecovery(deps: {
+  ask: (question: string) => Promise<string>;
+  warn: (message: string) => void;
+  configPath?: string;
+}): Promise<ConfigRecoveryResult> {
+  const configPath = deps.configPath ?? getConfigPath();
+  let existing: DistillConfig | null;
+  try {
+    existing = loadConfig(configPath);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    deps.warn(`Saved configuration at ${configPath} is invalid (${detail}).`);
+    const answer = (
+      await deps.ask(
+        "Repair it now? The invalid file is backed up first, then interactive setup writes a fresh validated config. [y/N]: ",
+      )
+    )
+      .trim()
+      .toLowerCase();
+    if (answer !== "y" && answer !== "yes") return { action: "abort" };
+    const backupPath = `${configPath}.bak`;
+    renameSync(configPath, backupPath);
+    return { action: "proceed", existing: null, backupPath };
+  }
+  return { action: "proceed", existing };
 }
 
 export async function runInteractiveSetup(

@@ -1,11 +1,12 @@
 #!/usr/bin/env bun
 import { mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
+import { createInterface } from "node:readline/promises";
 import { CommanderError } from "commander";
 import { ZodError } from "zod";
 import { parseCliArgs, type CliOptions } from "../src/cli/args";
 import { Reporter } from "../src/cli/reporter";
-import { resolveNonTtyDefaults, runInteractiveSetup } from "../src/cli/setup";
+import { resolveConfigRecovery, resolveNonTtyDefaults, runInteractiveSetup } from "../src/cli/setup";
 import { BudgetExceededError, BudgetLedger } from "../src/core/budget";
 import { CodexNotFoundError, discoverCodex, type CodexDiscoveryResult } from "../src/core/codex-discovery";
 import { loadConfig, saveConfig, type DistillConfig, type ReasoningEffort } from "../src/core/config";
@@ -183,8 +184,25 @@ async function handleConfigMode(reporter: Reporter, json: boolean): Promise<numb
     return 2;
   }
 
-  const existing = loadConfig();
-  const saved = await runInteractiveSetup(discovery, existing);
+  const recovery = await resolveConfigRecovery({
+    warn: (message) => reporter.warn(message),
+    ask: async (question) => {
+      const rl = createInterface({ input: process.stdin, output: process.stderr });
+      try {
+        return (await rl.question(question)).trim();
+      } finally {
+        rl.close();
+      }
+    },
+  });
+  if (recovery.action === "abort") {
+    reporter.error("Saved configuration left unchanged. Fix or delete the file, then re-run `distill-anything config`.");
+    return 1;
+  }
+  if (recovery.backupPath) {
+    reporter.info(`Backed up the invalid configuration to ${recovery.backupPath}.`);
+  }
+  const saved = await runInteractiveSetup(discovery, recovery.existing);
   if (json) {
     console.log(JSON.stringify(saved, null, 2));
   }
