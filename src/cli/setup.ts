@@ -36,13 +36,52 @@ export function resolveLatestFlagshipModel(discovery?: {
   return discovery?.flagshipModel ?? discovery?.availableModels[0]?.slug ?? CODEX_STANDARD_MODELS[0];
 }
 
-function getEffortsForModel(modelSlug: string, availableModels: CodexModelInfo[]): readonly ReasoningEffort[] {
+export interface ModelEffortSupport {
+  /** True when discovery provided usable capability metadata for the model. */
+  known: boolean;
+  /** Efforts the model may use; the full global list when capabilities are unknown. */
+  efforts: readonly ReasoningEffort[];
+}
+
+export function getModelEffortSupport(
+  modelSlug: string,
+  availableModels: CodexModelInfo[],
+): ModelEffortSupport {
   const info = availableModels.find((m) => m.slug === modelSlug);
   if (!info || info.supportedReasoningLevels.length === 0) {
-    return SUPPORTED_REASONING_EFFORTS;
+    return { known: false, efforts: SUPPORTED_REASONING_EFFORTS };
   }
   const filtered = SUPPORTED_REASONING_EFFORTS.filter((e) => info.supportedReasoningLevels.includes(e));
-  return filtered.length > 0 ? filtered : SUPPORTED_REASONING_EFFORTS;
+  return filtered.length > 0
+    ? { known: true, efforts: filtered }
+    : { known: false, efforts: SUPPORTED_REASONING_EFFORTS };
+}
+
+function getEffortsForModel(modelSlug: string, availableModels: CodexModelInfo[]): readonly ReasoningEffort[] {
+  return getModelEffortSupport(modelSlug, availableModels).efforts;
+}
+
+/** Parses a textual effort selection for a model; undefined when the text is not a valid effort or known capabilities exclude it. */
+export function parseEffortForModel(
+  raw: string,
+  modelSlug: string,
+  availableModels: CodexModelInfo[],
+): ReasoningEffort | undefined {
+  const parsed = ReasoningEffortSchema.safeParse(raw.trim());
+  if (!parsed.success) return undefined;
+  return getModelEffortSupport(modelSlug, availableModels).efforts.includes(parsed.data)
+    ? parsed.data
+    : undefined;
+}
+
+/** Resolves a default effort for a model, falling back to the first supported effort when known capabilities exclude the preferred one. */
+export function resolveDefaultEffortForModel(
+  preferred: ReasoningEffort,
+  modelSlug: string,
+  availableModels: CodexModelInfo[],
+): ReasoningEffort {
+  const { efforts } = getModelEffortSupport(modelSlug, availableModels);
+  return efforts.includes(preferred) ? preferred : efforts[0]!;
 }
 
 export function resolveNonTtyDefaults(
@@ -61,13 +100,15 @@ export function resolveNonTtyDefaults(
 
   const envReasoning = process.env.DISTILL_REASONING?.trim();
   const parsedReasoning = ReasoningEffortSchema.safeParse(envReasoning);
-  const reasoningEffort: ReasoningEffort = parsedReasoning.success ? parsedReasoning.data : "medium";
+  const preferredReasoning: ReasoningEffort = parsedReasoning.success ? parsedReasoning.data : "medium";
+  const availableModels = discovery?.availableModels ?? [];
+  const reasoningEffort = resolveDefaultEffortForModel(preferredReasoning, model, availableModels);
 
   return {
     model,
     reasoningEffort,
     judgeModel: model,
-    judgeReasoningEffort: "low",
+    judgeReasoningEffort: resolveDefaultEffortForModel("low", model, availableModels),
   };
 }
 
@@ -88,13 +129,18 @@ export async function runInteractiveSetup(
     const flagshipInfo = discovery.availableModels.find((m) => m.slug === flagshipModel);
     const parsedTomlEffort = ReasoningEffortSchema.safeParse(discovery.tomlReasoningEffort);
     const parsedFlagshipEffort = ReasoningEffortSchema.safeParse(flagshipInfo?.defaultReasoningLevel);
-    const defaultReasoning: ReasoningEffort =
+    const preferredReasoning: ReasoningEffort =
       existingConfig?.reasoningEffort ??
       (parsedTomlEffort.success
         ? parsedTomlEffort.data
         : parsedFlagshipEffort.success
           ? parsedFlagshipEffort.data
           : "medium");
+    const defaultReasoning = resolveDefaultEffortForModel(
+      preferredReasoning,
+      flagshipModel,
+      discovery.availableModels,
+    );
 
     const permissionAnswer = (
       await rl.question(
@@ -152,9 +198,11 @@ export async function runInteractiveSetup(
 
       // Thinking effort selection for the chosen model
       const allowedEfforts = getEffortsForModel(selectedModel, discovery.availableModels);
-      const fallbackEffort: ReasoningEffort = allowedEfforts.includes(defaultReasoning)
-        ? defaultReasoning
-        : allowedEfforts[0]!;
+      const fallbackEffort = resolveDefaultEffortForModel(
+        defaultReasoning,
+        selectedModel,
+        discovery.availableModels,
+      );
 
       console.error(`\nSelect thinking effort for ${selectedModel}:`);
       allowedEfforts.forEach((effort, i) => {
@@ -169,23 +217,30 @@ export async function runInteractiveSetup(
         if (num >= 1 && num <= allowedEfforts.length) {
           reasoningEffort = allowedEfforts[num - 1]!;
         } else {
-          const parsedEffort = ReasoningEffortSchema.safeParse(effortAnswer);
-          if (parsedEffort.success) reasoningEffort = parsedEffort.data;
+          const parsedEffort = parseEffortForModel(effortAnswer, selectedModel, discovery.availableModels);
+          if (parsedEffort) {
+            reasoningEffort = parsedEffort;
+          } else {
+            console.error(
+              `  Ignoring unsupported effort "${effortAnswer}" for ${selectedModel}; using "${fallbackEffort}".`,
+            );
+          }
         }
       }
     }
 
     // Judge model & thinking effort selection
+    const defaultJudgeEffort = resolveDefaultEffortForModel("low", selectedModel, discovery.availableModels);
     const sameJudgeAnswer = (
       await rl.question(
-        `\nUse same model (${selectedModel}) with "low" thinking effort for Novelty Gate judge? (recommended for speed/cost) [Y/n]: `,
+        `\nUse same model (${selectedModel}) with "${defaultJudgeEffort}" thinking effort for Novelty Gate judge? (recommended for speed/cost) [Y/n]: `,
       )
     )
       .trim()
       .toLowerCase();
 
     let judgeModel = selectedModel;
-    let judgeReasoningEffort: ReasoningEffort = "low";
+    let judgeReasoningEffort: ReasoningEffort = defaultJudgeEffort;
 
     if (sameJudgeAnswer === "n" || sameJudgeAnswer === "no") {
       const customJudge = (
@@ -198,19 +253,28 @@ export async function runInteractiveSetup(
       }
 
       const judgeAllowedEfforts = getEffortsForModel(judgeModel, discovery.availableModels);
+      const judgeFallbackEffort = resolveDefaultEffortForModel("low", judgeModel, discovery.availableModels);
+      judgeReasoningEffort = judgeFallbackEffort;
       console.error(`\nSelect judge thinking effort for ${judgeModel}:`);
       judgeAllowedEfforts.forEach((effort, i) => {
-        const tag = effort === "low" ? " (default)" : "";
+        const tag = effort === judgeFallbackEffort ? " (default)" : "";
         console.error(`  ${i + 1}) ${effort}${tag}`);
       });
-      const judgeEffortAnswer = (await rl.question("Choice [1]: ")).trim();
+      const judgeDefaultIdx = judgeAllowedEfforts.indexOf(judgeFallbackEffort) + 1;
+      const judgeEffortAnswer = (await rl.question(`Choice [${judgeDefaultIdx}]: `)).trim();
       if (judgeEffortAnswer) {
         const num = Number.parseInt(judgeEffortAnswer, 10);
         if (num >= 1 && num <= judgeAllowedEfforts.length) {
           judgeReasoningEffort = judgeAllowedEfforts[num - 1]!;
         } else {
-          const parsedJudgeEffort = ReasoningEffortSchema.safeParse(judgeEffortAnswer);
-          if (parsedJudgeEffort.success) judgeReasoningEffort = parsedJudgeEffort.data;
+          const parsedJudgeEffort = parseEffortForModel(judgeEffortAnswer, judgeModel, discovery.availableModels);
+          if (parsedJudgeEffort) {
+            judgeReasoningEffort = parsedJudgeEffort;
+          } else {
+            console.error(
+              `  Ignoring unsupported effort "${judgeEffortAnswer}" for ${judgeModel}; using "${judgeFallbackEffort}".`,
+            );
+          }
         }
       }
     }
