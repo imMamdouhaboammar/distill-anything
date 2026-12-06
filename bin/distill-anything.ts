@@ -66,6 +66,8 @@ function maybeOpenDiscussion(params: {
   cliDiscuss?: boolean | undefined;
   cliTarget?: "auto" | "source" | "awesome" | undefined;
   awesomeRepo?: string | undefined;
+  awesomeBranch?: string | undefined;
+  published?: boolean | undefined;
   reporter: Reporter;
 }): void {
   if (!params.cliDiscuss) return;
@@ -74,6 +76,8 @@ function maybeOpenDiscussion(params: {
       skillDir: params.skillDir,
       target: params.cliTarget ?? "auto",
       awesomeRepo: params.awesomeRepo,
+      awesomeBranch: params.awesomeBranch,
+      published: params.published,
     });
     params.reporter.info(`Opened GitHub Discussion -> ${res.url} (mentions: ${res.mentionedOwners.join(", ") || "none"})`);
   } catch (err) {
@@ -94,25 +98,38 @@ function tryLoadConfig(reporter?: Reporter): DistillConfig | null {
   }
 }
 
+interface AutoPublishOutcome {
+  /** Effective destination resolved once from CLI > env > saved config > default. */
+  repo: string | undefined;
+  branch: string;
+  /** True only when the skill is present at repo@branch after this run. */
+  published: boolean;
+}
+
 function maybeAutoPublish(params: {
   skillDir: string;
   cliPublish?: boolean | undefined;
   cliRepo?: string | undefined;
   reporter: Reporter;
-}): void {
+}): AutoPublishOutcome {
   const savedConfig = tryLoadConfig();
   const settings = resolvePublishSettings({
     cliPublish: params.cliPublish,
     cliRepo: params.cliRepo,
     config: savedConfig,
   });
+  const outcome: AutoPublishOutcome = {
+    repo: settings.repo,
+    branch: settings.branch,
+    published: false,
+  };
   if (!settings.shouldPublish || !settings.repo) {
     if (params.cliPublish === true && !settings.repo) {
       params.reporter.warn(
         "Skipping publish: no publish repository configured. Run `distill-anything publish <skill-dir> --repo <owner/repo> --set-default`.",
       );
     }
-    return;
+    return outcome;
   }
 
   try {
@@ -123,10 +140,12 @@ function maybeAutoPublish(params: {
       branch: settings.branch,
     });
     if (res.status === "published") {
+      outcome.published = true;
       params.reporter.info(
         `Published ${res.skillSlug} -> ${res.repo} (${res.commitSha?.slice(0, 7) ?? "pushed"})`,
       );
     } else if (res.status === "up_to_date") {
+      outcome.published = true;
       params.reporter.info(`${res.skillSlug} is already up to date in ${res.repo}.`);
     }
   } catch (err) {
@@ -134,6 +153,7 @@ function maybeAutoPublish(params: {
       `Auto-publish failed (local skill preserved): ${err instanceof Error ? err.message : String(err)}`,
     );
   }
+  return outcome;
 }
 
 interface ExecutionConfig {
@@ -152,7 +172,7 @@ function publishAndDiscuss(params: {
   discussTarget?: "auto" | "source" | "awesome" | undefined;
   reporter: Reporter;
 }): void {
-  maybeAutoPublish({
+  const outcome = maybeAutoPublish({
     skillDir: params.skillDir,
     cliPublish: params.publish,
     cliRepo: params.publishRepo,
@@ -162,7 +182,9 @@ function publishAndDiscuss(params: {
     skillDir: params.skillDir,
     cliDiscuss: params.discuss,
     cliTarget: params.discussTarget,
-    awesomeRepo: params.publishRepo,
+    awesomeRepo: outcome.repo ?? params.publishRepo,
+    awesomeBranch: outcome.branch,
+    published: outcome.published,
     reporter: params.reporter,
   });
 }
@@ -293,6 +315,8 @@ function handlePublishMode(
       cliDiscuss: options.discuss,
       cliTarget: options.discussTarget,
       awesomeRepo: targetRepo,
+      awesomeBranch: result.branch,
+      published: true,
       reporter,
     });
     return 0;
