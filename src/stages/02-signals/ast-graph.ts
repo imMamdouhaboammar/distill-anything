@@ -4,6 +4,7 @@ import Parser, { type SyntaxNode } from "web-tree-sitter";
 import type { DiscoveredFile } from "../01-ingest";
 import type { SignalFile } from "../../schemas/signal-bundle";
 import { countTokens, formatNumberedLines, truncateToTokens } from "../../core/tokens";
+import { EMBEDDED_GRAMMARS } from "../../core/embedded-assets";
 
 function resolveGrammarPath(wasmFile: string): string | null {
   const candidates = [
@@ -15,7 +16,8 @@ function resolveGrammarPath(wasmFile: string): string | null {
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;
   }
-  return null;
+  // Standalone binaries carry the grammars embedded (see embedded-assets.ts).
+  return EMBEDDED_GRAMMARS[wasmFile] ?? null;
 }
 
 const LANG_TO_WASM: Record<string, string> = {

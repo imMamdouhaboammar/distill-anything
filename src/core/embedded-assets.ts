@@ -1,0 +1,46 @@
+// Static assets bundled into the executable at build time.
+//
+// `bun build --compile` embeds `type: "text"` / `type: "file"` imports in
+// the standalone binary, so a downloaded release works outside a source
+// checkout. Filesystem locations (checkout, install dir, cwd) are still
+// preferred at runtime; these embedded copies are the fallback that makes
+// the standalone distribution self-contained (issue #60).
+
+import findingsStructurer from "../../prompts/findings-structurer.md" with { type: "text" };
+import incrementalUpdater from "../../prompts/incremental-updater.md" with { type: "text" };
+import mergeSynthesizer from "../../prompts/merge-synthesizer.md" with { type: "text" };
+import minerSystem from "../../prompts/miner-system.md" with { type: "text" };
+import minerUser from "../../prompts/miner-user.md" with { type: "text" };
+import noveltyBaseline from "../../prompts/novelty-baseline.md" with { type: "text" };
+import noveltyJudge from "../../prompts/novelty-judge.md" with { type: "text" };
+
+import cppGrammar from "../../grammars/tree-sitter-cpp.wasm" with { type: "file" };
+import goGrammar from "../../grammars/tree-sitter-go.wasm" with { type: "file" };
+import javascriptGrammar from "../../grammars/tree-sitter-javascript.wasm" with { type: "file" };
+import pythonGrammar from "../../grammars/tree-sitter-python.wasm" with { type: "file" };
+import rustGrammar from "../../grammars/tree-sitter-rust.wasm" with { type: "file" };
+import tsxGrammar from "../../grammars/tree-sitter-tsx.wasm" with { type: "file" };
+import typescriptGrammar from "../../grammars/tree-sitter-typescript.wasm" with { type: "file" };
+
+/** Prompt template contents keyed by file name in `prompts/`. */
+export const EMBEDDED_PROMPTS: Record<string, string> = {
+  "findings-structurer.md": findingsStructurer,
+  "incremental-updater.md": incrementalUpdater,
+  "merge-synthesizer.md": mergeSynthesizer,
+  "miner-system.md": minerSystem,
+  "miner-user.md": minerUser,
+  "novelty-baseline.md": noveltyBaseline,
+  "novelty-judge.md": noveltyJudge,
+};
+
+/** Grammar file paths keyed by file name in `grammars/` (a `$bunfs` path
+ * inside compiled binaries, the real source path otherwise). */
+export const EMBEDDED_GRAMMARS: Record<string, string> = {
+  "tree-sitter-cpp.wasm": cppGrammar,
+  "tree-sitter-go.wasm": goGrammar,
+  "tree-sitter-javascript.wasm": javascriptGrammar,
+  "tree-sitter-python.wasm": pythonGrammar,
+  "tree-sitter-rust.wasm": rustGrammar,
+  "tree-sitter-tsx.wasm": tsxGrammar,
+  "tree-sitter-typescript.wasm": typescriptGrammar,
+};
