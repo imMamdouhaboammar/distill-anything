@@ -9,6 +9,7 @@ import {
   discoverSkillDirs,
   loadDistilledSkills,
   MergeInputError,
+  parsePatternMarkdown,
 } from "../../src/stages/06-merge/synthesize";
 import type { MergeSynthesisOutput } from "../../src/schemas/merge";
 import type { DistillReport } from "../../src/schemas/report";
@@ -286,6 +287,88 @@ describe("Phase 2: Cross-Repo Skill Synthesis (distill-anything merge)", () => {
       expect(firstPatternMd).toContain("repo-b@bbbb2222:src/b_0.rs");
     } finally {
       rmSync(parent, { recursive: true, force: true });
+    }
+  });
+
+  test("preserves the final anti-trigger section exactly, with and without trailing newline", () => {
+    const report: DistillReport = {
+      version: "1.0",
+      tool: "distill-anything",
+      provider: "codex",
+      profile: {
+        source: "https://github.com/org/repo-a",
+        repoName: "repo-a",
+        skillSlug: "skill-a",
+        commitSha: "aaaa1111",
+        subpath: ".",
+        analyzedAt: new Date().toISOString(),
+        primaryLanguage: "rust",
+        languages: [{ language: "rust", fileCount: 10, loc: 1200, sharePercent: 100 }],
+        totalFilesScanned: 10,
+        skippedOversizedFiles: [],
+        maturity: {
+          classification: "production",
+          hasCiWorkflows: true,
+          hasBenchmarks: true,
+          hasStrictTyping: true,
+          testToSourceRatio: 0.5,
+          experimentalMarkersPerKloc: 1.0,
+        },
+      },
+      outputPath: "/tmp/skill-a",
+      groundingMode: "verified_disk",
+      minNovelty: 4,
+      totalCandidatesExtracted: 1,
+      groundingFailures: 0,
+      patternsKept: 1,
+      patternsDropped: [],
+      costs: [],
+      totalCostUsd: 0,
+      skillIndexTokens: 100,
+    };
+
+    const md = `# Lock-Free Ring Buffer
+
+- **Category**: \`concurrency\`
+- **Maturity**: \`production_proven\`
+- **Evidence**: \`seen_explicit\`
+- **Novelty Audit**: \`4/5\` (Transferability: \`4/5\`)
+
+## Problem
+Contention on a shared queue.
+
+## Default Approach (And Why It Breaks)
+Standard mutex per request.
+
+## Repository Pattern
+Use a lock-free ring buffer to eliminate contention.
+
+## Verified Source Evidence
+**\`src/ring.rs\` (Lines 10–18)** · Commit \`aaaa1111\`
+\`\`\`rust
+pub fn push_atomic(&self, v: u64) -> bool { true }
+\`\`\`
+
+## Trade-Offs
+* Increases code complexity slightly.
+
+## When to Apply
+* High-throughput hot paths.
+
+## Anti-Triggers (Do NOT Apply When)
+* Cold initialization paths.
+* One-off migration scripts.
+`;
+
+    // The compiler renders Anti-Triggers as the final section; both the
+    // trailing-newline and no-trailing-newline forms must round-trip exactly
+    // instead of falling back to generic guidance.
+    for (const variant of [md, md.replace(/\n$/, "")]) {
+      const parsed = parsePatternMarkdown(variant, report, "01-ring-buffer.md");
+      expect(parsed.antiTriggers).toEqual([
+        "Cold initialization paths.",
+        "One-off migration scripts.",
+      ]);
     }
   });
 });
