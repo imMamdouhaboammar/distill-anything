@@ -507,6 +507,7 @@ function writeMergedArtifacts(
       source: s.report.profile.source,
       commitSha: s.report.profile.commitSha,
       maturity: s.report.profile.maturity,
+      ...(s.report.profile.worktreeStatus ? { worktreeStatus: s.report.profile.worktreeStatus } : {}),
     })),
     costs: budget.getEntries(),
     totalCostUsd: Number(budget.getTotalCostUsd().toFixed(6)),
@@ -616,7 +617,7 @@ async function runRepoIncrementalUpdate(
     });
     return 0;
   }
-  if (inc.status === "baseline_mismatch") {
+  if (inc.status === "baseline_mismatch" || inc.status === "unsafe_worktree") {
     reporter.error(inc.reason);
     return 2;
   }
@@ -736,6 +737,7 @@ async function runRepoOrFindingsMining(
       gitDepth: options.gitDepth,
       noGit: options.noGit,
       nameOverride: options.name,
+      outputRoot: options.out,
     });
     // Transfer cleanup ownership immediately: if a later stage rejects, the
     // caller's finally still holds the handle and can clean up the clone.
@@ -779,6 +781,7 @@ async function runRepoOrFindingsMining(
       gitDepth: options.gitDepth,
       noGit: options.noGit,
       nameOverride: options.name,
+      outputRoot: options.out,
     });
     onIngest?.(ingest);
   }

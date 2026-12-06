@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, extname, join, relative, resolve } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { basename, extname, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import type { BudgetLedger } from "../../core/budget";
 import type { ReasoningEffort } from "../../core/config";
+import { listWorktreeChanges, withoutGeneratedOutput } from "../../core/git-worktree";
 import { callStructuredLlm } from "../../core/llm";
 import { extractMarkdownSection } from "../../core/markdown";
 import { repositoryScope, repositorySourceKey } from "../../core/repo-identity";
@@ -129,51 +130,68 @@ export interface GitDeltaSummary {
   diffStat: string;
   changedFiles: string[];
   changedSourceFiles: string[];
+  worktreeDirtyFiles: string[];
   boundedDelta: string;
   deltaTokens: number;
 }
 
 /** Computes git log, changed source files, and a <=30k-token bounded delta since fromSha. */
-export function computeGitDelta(repoRoot: string, fromSha: string, toSha = "HEAD"): GitDeltaSummary {
-  const logRes = runGitSync(["log", "--oneline", `${fromSha}..${toSha}`], repoRoot);
-  const statRes = runGitSync(["diff", "--stat", `${fromSha}..${toSha}`], repoRoot);
-  // -z emits raw NUL-delimited paths: no C-quoting of non-ASCII names, no newline splitting.
-  const namesRes = runGitSync(["diff", "--name-only", "-z", `${fromSha}..${toSha}`], repoRoot, { trim: false });
+export function computeGitDelta(repoRoot: string, fromSha: string, toSha = "HEAD", analysisRoot = repoRoot): GitDeltaSummary {
+  const scope = repositoryScope(relative(repoRoot, analysisRoot));
+  if (scope === undefined) throw new Error("Analysis scope is outside the repository.");
+  const scopeArgs = scope === "." ? [] : ["--", scope];
+  const gitRange = `${fromSha}..${toSha}`;
+  const logRes = runGitSync(["--literal-pathspecs", "log", "--oneline", gitRange, ...scopeArgs], repoRoot);
+  const statRes = runGitSync(["--literal-pathspecs", "diff", "--no-ext-diff", "--stat", gitRange, ...scopeArgs], repoRoot);
+  const namesRes = runGitSync(["--literal-pathspecs", "diff", "--no-ext-diff", "--name-only", "-z", gitRange, ...scopeArgs], repoRoot, { trim: false });
 
-  const changedFiles = namesRes.ok && namesRes.stdout
-    ? namesRes.stdout.split("\0").filter(Boolean)
+  const files = namesRes.ok && namesRes.stdout
+    ? namesRes.stdout.split("\0").filter(Boolean).map((repoPath) => ({ repoPath, analysisPath: relative(analysisRoot, resolve(repoRoot, repoPath)) }))
+      .filter(({ analysisPath }) => repositoryScope(analysisPath) !== undefined)
     : [];
-  const changedSourceFiles = changedFiles.filter((f) => !isNonSourceDeltaFile(f));
+  const changedFiles = files.map(({ analysisPath }) => analysisPath);
+  const sourceFiles = files.filter(({ analysisPath }) => !isNonSourceDeltaFile(analysisPath));
+  const changedSourceFiles = sourceFiles.map(({ analysisPath }) => analysisPath);
 
   const chunks: string[] = [];
-  if (statRes.ok && statRes.stdout) {
-    chunks.push("## Diff Stat\n" + statRes.stdout);
+  if (statRes.ok && statRes.stdout) chunks.push("## Diff Stat\n" + statRes.stdout);
+  const worktreeDirtyFiles: string[] = [];
+  const physicalRepo = realpathSync(repoRoot);
+  const physicalRoot = realpathSync(analysisRoot);
+  const repoPrefix = physicalRepo.endsWith(sep) ? physicalRepo : physicalRepo + sep;
+  if (physicalRoot !== physicalRepo && !physicalRoot.startsWith(repoPrefix)) {
+    throw new Error("The analysis subpath resolves outside the repository.");
   }
+  const rootPrefix = physicalRoot.endsWith(sep) ? physicalRoot : physicalRoot + sep;
+  const worktreeChanges = listWorktreeChanges(repoRoot, analysisRoot);
+  const dirty = new Set(worktreeChanges ?? []);
 
-  for (const relPath of changedSourceFiles) {
-    const diffRes = runGitSync(["diff", `${fromSha}..${toSha}`, "--", relPath], repoRoot);
+  for (const { repoPath, analysisPath } of sourceFiles) {
+    const diffRes = runGitSync(["--literal-pathspecs", "diff", "--no-ext-diff", gitRange, "--", repoPath], repoRoot);
     if (diffRes.ok && diffRes.stdout) {
-      chunks.push(`\n### Diff: ${relPath}\n\`\`\`diff\n${diffRes.stdout}\n\`\`\``);
+      chunks.push(`\n### Diff: ${analysisPath}\n\`\`\`diff\n${diffRes.stdout}\n\`\`\``);
     }
-    const absPath = join(repoRoot, relPath);
-    if (existsSync(absPath)) {
-      try {
-        const content = readFileSync(absPath, "utf8");
-        chunks.push(`\n### Current Source (${relPath})\n${formatNumberedLines(content)}`);
-      } catch {
-        // ignore unreadable file
-      }
+    try {
+      const physicalFile = realpathSync(join(analysisRoot, analysisPath));
+      if (!physicalFile.startsWith(rootPrefix) || !statSync(physicalFile).isFile()) continue;
+      const content = readFileSync(physicalFile, "utf8");
+      if (dirty.has(analysisPath)) worktreeDirtyFiles.push(analysisPath);
+      const note = worktreeChanges === undefined ? " (live worktree state unavailable)" :
+        dirty.has(analysisPath) ? " (includes uncommitted changes)" : " (live worktree)";
+      chunks.push(`\n### Current Source (${analysisPath})${note}\n${formatNumberedLines(content)}`);
+    } catch {
+      // Deleted, unreadable, or non-regular files do not contribute live excerpts.
     }
   }
 
-  const rawDelta = chunks.join("\n");
-  const { text: boundedDelta } = truncateToTokens(rawDelta, DELTA_TOKEN_CAP);
+  const { text: boundedDelta } = truncateToTokens(chunks.join("\n"), DELTA_TOKEN_CAP);
   return {
     deltaOk: logRes.ok && statRes.ok && namesRes.ok,
     gitLog: logRes.ok ? logRes.stdout : "",
     diffStat: statRes.ok ? statRes.stdout : "",
     changedFiles,
     changedSourceFiles,
+    worktreeDirtyFiles,
     boundedDelta,
     deltaTokens: countTokens(boundedDelta),
   };
@@ -566,7 +584,7 @@ export async function applyIncrementalDecisions(params: {
 }
 
 export type IncrementalRunOutcome =
-  | { status: "fallback_to_full" | "baseline_mismatch"; reason: string }
+  | { status: "fallback_to_full" | "baseline_mismatch" | "unsafe_worktree"; reason: string }
   | { status: "up_to_date"; headSha: string }
   | { status: "docs_only"; fromSha: string; toSha: string; report: DistillReport }
   | { status: "updated"; fromSha: string; toSha: string; promoted: number; added: number; deprecated: number; report: DistillReport };
@@ -621,6 +639,15 @@ export async function runIncrementalUpdate(params: {
       reason: "The existing skill belongs to a different or unconfirmed source or subpath. No files changed. Use a different --name or output directory for a full run.",
     };
   }
+  const scopedChanges = withoutGeneratedOutput(
+    listWorktreeChanges(params.repoRoot, params.analysisRoot), params.analysisRoot, outSkillDir,
+  );
+  if (scopedChanges === undefined || scopedChanges.length > 0 || priorReport.profile.worktreeDirty || priorReport.profile.worktreeStatus === "unknown") {
+    return {
+      status: "unsafe_worktree",
+      reason: "Incremental update needs a clean, verifiable worktree and baseline. No files changed. Commit local changes or use a separate full-distillation output.",
+    };
+  }
   const fromSha = priorReport.profile.commitSha!;
   const toSha = params.headSha;
   if (!toSha) {
@@ -631,7 +658,7 @@ export async function runIncrementalUpdate(params: {
     return { status: "up_to_date", headSha: toSha };
   }
 
-  const delta = computeGitDelta(params.repoRoot, fromSha, toSha);
+  const delta = computeGitDelta(params.repoRoot, fromSha, toSha, params.analysisRoot);
   if (!delta.deltaOk) {
     return {
       status: "fallback_to_full",
@@ -654,6 +681,9 @@ export async function runIncrementalUpdate(params: {
         ...priorReport.profile,
         commitSha: toSha,
         sourceKey: currentKey,
+        worktreeStatus: "clean",
+        worktreeDirty: false,
+        dirtyFiles: [],
         analyzedAt: new Date().toISOString(),
       },
       updateHistory: [...(priorReport.updateHistory ?? []), historyEntry],
@@ -694,7 +724,7 @@ export async function runIncrementalUpdate(params: {
 
   const applied = await applyIncrementalDecisions({
     outSkillDir,
-    report: { ...priorReport, profile: { ...priorReport.profile, sourceKey: currentKey } },
+    report: { ...priorReport, profile: { ...priorReport.profile, sourceKey: currentKey, worktreeStatus: "clean", worktreeDirty: false, dirtyFiles: [] } },
     fromSha,
     toSha,
     analysisRoot: params.analysisRoot,
