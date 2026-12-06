@@ -821,4 +821,95 @@ pub fn push_atomic(&self, v: u64) -> bool { true }
       rmSync(parent, { recursive: true, force: true });
     }
   });
+
+  test("keeps same-slug inputs with overlapping pattern IDs independently resolvable", () => {
+    const parentA = mkdtempSync(join(tmpdir(), "distill-merge-slug-a-"));
+    const parentB = mkdtempSync(join(tmpdir(), "distill-merge-slug-b-"));
+    try {
+      const snippetA = "pub fn a_cache_get(key: u64) -> Option<u64> { A_CACHE.with(|c| c.get(key)) }";
+      const snippetB = "pub fn b_cache_get(key: u64) -> Option<u64> { B_CACHE.lock().get(key) }";
+
+      const dirA = createFixtureSkill(parentA, "shared", "repo-a", "aaaa1111", [
+        {
+          id: "cache",
+          title: "Thread-Local Cache",
+          category: "memory_performance",
+          filePath: "src/a_cache.rs",
+          snippet: snippetA,
+        },
+      ]);
+      const dirB = createFixtureSkill(parentB, "shared", "repo-b", "bbbb2222", [
+        {
+          id: "cache",
+          title: "Mutex Cache",
+          category: "memory_performance",
+          filePath: "src/b_cache.rs",
+          snippet: snippetB,
+        },
+      ]);
+
+      const loaded = loadDistilledSkills([dirA, dirB]);
+      expect(loaded.length).toBe(2);
+
+      // Display slug is preserved on both reports...
+      expect(loaded[0]?.report.profile.skillSlug).toBe("shared");
+      expect(loaded[1]?.report.profile.skillSlug).toBe("shared");
+
+      // ...but each input's patterns carry a distinct, stable source identity.
+      const idA = loaded[0]?.patterns[0]?.sourceSkillId;
+      const idB = loaded[1]?.patterns[0]?.sourceSkillId;
+      expect(idA).toBeTruthy();
+      expect(idB).toBeTruthy();
+      expect(idA).not.toBe(idB);
+      expect(loaded.map((skill) => skill.sourceSkillId)).toEqual([idA!, idB!]);
+
+      const reloaded = loadDistilledSkills([dirA, dirB]);
+      expect(reloaded[0]?.patterns[0]?.sourceSkillId).toBe(idA);
+      expect(reloaded[1]?.patterns[0]?.sourceSkillId).toBe(idB);
+
+      // Refs naming each input's own "cache" pattern resolve to that input's evidence.
+      const synthesis: MergeSynthesisOutput = {
+        operatingConstraints: ["High-throughput low-latency systems"],
+        mergedPatterns: [
+          {
+            id: "cache-strategies",
+            title: "Cache Strategies",
+            category: "memory_performance",
+            maturityTag: "production_proven",
+            noveltyScore: 5,
+            transferabilityScore: 5,
+            consensusCount: 2,
+            problemStatement: "Repeated lookups dominate hot-path latency.",
+            naiveApproach: "Recompute or refetch on every access.",
+            repoApproach: "Cache per-thread or behind a sharded mutex.",
+            transferableRule: "Pick the cache whose contention profile matches the access pattern.",
+            tradeOffs: ["Thread-local caches complicate invalidation."],
+            whenToApply: ["Read-heavy hot paths."],
+            antiTriggers: ["Write-heavy workloads with strict coherence."],
+            snippetRefs: [
+              { sourceSkillId: idA!, patternId: "cache", citationIndex: 0 },
+              { sourceSkillId: idB!, patternId: "cache", citationIndex: 0 },
+            ],
+          },
+        ],
+      };
+
+      const compiled = compileMergedPlaybook({
+        loadedSkills: loaded,
+        synthesis,
+        outputSlug: "unified-cache",
+        maxPatterns: 5,
+      });
+
+      expect(compiled.compiledPatterns.length).toBe(1);
+      const md = compiled.compiledPatterns[0]!.markdown;
+      expect(md).toContain(snippetA);
+      expect(md).toContain(snippetB);
+      expect(md).toContain("repo-a@aaaa1111:src/a_cache.rs");
+      expect(md).toContain("repo-b@bbbb2222:src/b_cache.rs");
+    } finally {
+      rmSync(parentA, { recursive: true, force: true });
+      rmSync(parentB, { recursive: true, force: true });
+    }
+  });
 });
