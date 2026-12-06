@@ -102,56 +102,56 @@ const EXPORT_TYPE_NODES = new Set([
   "struct_specifier",
 ]);
 
-function extractImportsFromText(content: string, language: string): string[] {
-  const specs: string[] = [];
-  if (["typescript", "tsx", "javascript"].includes(language)) {
-    const re = /(?:from|import|require\()\s*['"]([^'"]+)['"]/g;
-    for (const m of content.matchAll(re)) {
-      if (m[1]) specs.push(m[1]);
-    }
-  } else if (language === "python") {
-    const fromRe = /^\s*from\s+(\.+[\w.]*|[a-zA-Z_][\w.]*)\s+import\b/gm;
-    for (const m of content.matchAll(fromRe)) {
-      if (m[1]) specs.push(m[1]);
-    }
-    const impRe = /^\s*import\s+([a-zA-Z_][\w.]*(?:\s*,\s*[a-zA-Z_][\w.]*)*)/gm;
-    for (const m of content.matchAll(impRe)) {
-      if (m[1]) {
-        for (const part of m[1].split(",")) {
-          const mod = part.trim().split(/\s+as\s+/)[0]?.trim();
-          if (mod) specs.push(mod);
+function quotedSpecifier(node: SyntaxNode | null | undefined): string | undefined {
+  if (!node || node.hasError()) return;
+  const raw = node.text;
+  const quote = raw[0];
+  if ((quote === "'" || quote === '"' || quote === "`") && raw.endsWith(quote) && raw.length > 2) {
+    return raw.slice(1, -1);
+  }
+}
+
+function importSpecifier(node: SyntaxNode, language: string): string | undefined {
+  switch (language) {
+    case "typescript":
+    case "tsx":
+    case "javascript":
+      if (["import_statement", "export_statement", "import_require_clause"].includes(node.type)) {
+        return quotedSpecifier(node.childForFieldName("source"));
+      }
+      if (node.type === "call_expression") {
+        const fn = node.childForFieldName("function");
+        if (fn?.type === "import" || (fn?.type === "identifier" && fn.text === "require")) {
+          const arg = node.childForFieldName("arguments")?.namedChildren.find((n) => n.type !== "comment");
+          if (arg?.type === "string") return quotedSpecifier(arg);
         }
       }
-    }
-  } else if (language === "cpp" || language === "cuda") {
-    const re = /^\s*#include\s+"([^"]+)"/gm;
-    for (const m of content.matchAll(re)) {
-      if (m[1]) specs.push(m[1]);
-    }
-  } else if (language === "rust") {
-    const modRe = /^\s*(?:pub\s+)?mod\s+(\w+)\s*;/gm;
-    for (const m of content.matchAll(modRe)) {
-      if (m[1]) specs.push(`./${m[1]}`);
-    }
-    const useRe = /^\s*(?:pub\s+)?use\s+((?:crate|super|self)::[\w:]+)/gm;
-    for (const m of content.matchAll(useRe)) {
-      if (m[1]) specs.push(m[1]);
-    }
-  } else if (language === "go") {
-    const singleRe = /^\s*import\s+"([^"]+)"/gm;
-    for (const m of content.matchAll(singleRe)) {
-      if (m[1]) specs.push(m[1]);
-    }
-    const blockRe = /import\s*\(([\s\S]*?)\)/g;
-    for (const m of content.matchAll(blockRe)) {
-      const inner = m[1] ?? "";
-      for (const line of inner.split("\n")) {
-        const str = line.match(/"([^"]+)"/)?.[1];
-        if (str) specs.push(str);
+      return;
+    case "python":
+      if (node.type === "import_from_statement") return node.childForFieldName("module_name")?.text;
+      if (node.parent?.type === "import_statement") {
+        if (node.type === "dotted_name") return node.text;
+        if (node.type === "aliased_import") return node.childForFieldName("name")?.text;
       }
-    }
+      return;
+    case "go":
+      return node.type === "import_spec" ? quotedSpecifier(node.childForFieldName("path")) : undefined;
+    case "cpp":
+    case "cuda":
+      return node.type === "preproc_include" ? quotedSpecifier(node.childForFieldName("path")) : undefined;
+    case "rust":
+      if (node.type === "mod_item" && !node.childForFieldName("body") && node.text.endsWith(";")) {
+        const name = node.childForFieldName("name")?.text;
+        if (name) return `./${name}`;
+      }
+      if (node.type === "use_declaration") {
+        const arg = node.childForFieldName("argument");
+        const path = arg && ["scoped_use_list", "use_as_clause", "use_wildcard"].includes(arg.type)
+          ? arg.childForFieldName("path")?.text
+          : arg?.text;
+        if (path && /^(crate|super|self)::[\w:]+$/.test(path)) return path;
+      }
   }
-  return specs;
 }
 
 interface WorkspaceResolverContext {
@@ -441,12 +441,15 @@ function resolveInternalImport(
   return null;
 }
 
-function inspectAst(root: SyntaxNode): { craftNodes: number; exportedTypes: number } {
+function inspectAst(root: SyntaxNode, language: string): { craftNodes: number; exportedTypes: number; imports: string[] } {
+  const imports: string[] = [];
   let craftNodes = 0;
   let exportedTypes = 0;
   const stack: SyntaxNode[] = [root];
   while (stack.length > 0) {
     const node = stack.pop()!;
+    const spec = importSpecifier(node, language);
+    if (spec) imports.push(spec);
     if (CRAFT_NODE_TYPES.has(node.type)) craftNodes += 1;
     if (EXPORT_TYPE_NODES.has(node.type)) exportedTypes += 1;
     for (let i = 0; i < node.namedChildCount; i++) {
@@ -454,7 +457,7 @@ function inspectAst(root: SyntaxNode): { craftNodes: number; exportedTypes: numb
       if (child) stack.push(child);
     }
   }
-  return { craftNodes, exportedTypes };
+  return { craftNodes, exportedTypes, imports };
 }
 
 function smartTruncateFile(content: string, maxTokens: number): { numbered: string; truncated: boolean } {
@@ -519,38 +522,38 @@ export async function extractCoreArchitectureFiles(params: {
   const resolverCtx = buildWorkspaceContext(knownPaths, params.analysisRoot);
   const fanInCount = new Map<string, number>();
 
-  for (const f of sourceFiles) {
-    const specs = extractImportsFromText(f.content, f.language);
-    const seenTargets = new Set<string>();
-    for (const spec of specs) {
-      const target = resolveInternalImport(f.relPath, spec, f.language, resolverCtx);
-      if (target && target !== f.relPath && !seenTargets.has(target)) {
-        seenTargets.add(target);
-        fanInCount.set(target, (fanInCount.get(target) ?? 0) + 1);
-      }
-    }
-  }
-
   await ensureParserInit();
   const parser = new Parser();
-  const scored: Array<{ file: DiscoveredFile; score: number; fanIn: number }> = [];
-
-  for (const f of sourceFiles) {
-    let craftNodes = 0;
-    let exportedTypes = 0;
-
-    const lang = await getLanguage(f.language);
-    if (lang) {
+  const fileStats = new Map<string, { craftNodes: number; exportedTypes: number }>();
+  try {
+    for (const file of sourceFiles) {
+      const lang = await getLanguage(file.language);
+      if (!lang) continue;
       parser.setLanguage(lang);
-      const tree = parser.parse(f.content);
-      if (tree) {
-        const stats = inspectAst(tree.rootNode);
-        craftNodes += stats.craftNodes;
-        exportedTypes += stats.exportedTypes;
+      const tree = parser.parse(file.content);
+      if (!tree) continue;
+      try {
+        const { imports, craftNodes, exportedTypes } = inspectAst(tree.rootNode, file.language);
+        fileStats.set(file.relPath, { craftNodes, exportedTypes });
+        const seenTargets = new Set<string>();
+        for (const spec of imports) {
+          const target = resolveInternalImport(file.relPath, spec, file.language, resolverCtx);
+          if (target && target !== file.relPath && !seenTargets.has(target)) {
+            seenTargets.add(target);
+            fanInCount.set(target, (fanInCount.get(target) ?? 0) + 1);
+          }
+        }
+      } finally {
         tree.delete();
       }
     }
+  } finally {
+    parser.delete();
+  }
 
+  const scored: Array<{ file: DiscoveredFile; score: number; fanIn: number }> = [];
+  for (const f of sourceFiles) {
+    let { craftNodes, exportedTypes } = fileStats.get(f.relPath) ?? { craftNodes: 0, exportedTypes: 0 };
     const regex = CRAFT_KEYWORDS[f.language];
     if (regex) {
       craftNodes += f.content.match(regex)?.length ?? 0;
