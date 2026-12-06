@@ -163,6 +163,77 @@ interface WorkspaceResolverContext {
   goDirToFile: Map<string, string>;
 }
 
+/** Removes JSONC comments (// and /* *\/) without touching string literals. */
+function stripJsoncComments(text: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "/") {
+      while (i < text.length && text[i] !== "\n") i++;
+      if (i < text.length) out += "\n";
+      continue;
+    }
+    if (ch === "/" && text[i + 1] === "*") {
+      i += 2;
+      while (i < text.length && !(text[i] === "*" && text[i + 1] === "/")) i++;
+      if (i >= text.length) throw new SyntaxError("Unterminated JSONC block comment");
+      i += 1; // land on the closing "/"; the loop step moves past it
+      out += " "; // Comments separate tokens and must not concatenate them.
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/** Removes commas that directly precede a closing } or ] outside string literals. */
+function stripJsoncTrailingCommas(text: string): string {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      out += ch;
+      if (escaped) escaped = false;
+      else if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < text.length && /\s/.test(text[j]!)) j++;
+      if (text[j] === "}" || text[j] === "]") continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/** Parses JSONC (JSON plus comments and trailing commas), the syntax tsconfig files allow. Throws on malformed input. */
+function parseJsonc(text: string): unknown {
+  return JSON.parse(stripJsoncTrailingCommas(stripJsoncComments(text.replace(/^\uFEFF/, ""))));
+}
+
 function buildWorkspaceContext(knownPaths: Set<string>, analysisRoot?: string): WorkspaceResolverContext {
   const pythonModuleMap = new Map<string, string>();
   const goDirToFile = new Map<string, string>();
@@ -194,9 +265,10 @@ function buildWorkspaceContext(knownPaths: Set<string>, analysisRoot?: string): 
     const tsconfigPath = join(analysisRoot, "tsconfig.json");
     if (existsSync(tsconfigPath)) {
       try {
-        const raw = readFileSync(tsconfigPath, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
-        const parsed = JSON.parse(raw) as { compilerOptions?: { paths?: Record<string, string[]> } };
-        const paths = parsed.compilerOptions?.paths ?? {};
+        const parsed = parseJsonc(readFileSync(tsconfigPath, "utf8")) as {
+          compilerOptions?: { paths?: Record<string, string[]> };
+        };
+        const paths = parsed?.compilerOptions?.paths ?? {};
         for (const [alias, targets] of Object.entries(paths)) {
           const target = targets[0];
           if (!target) continue;
@@ -205,8 +277,10 @@ function buildWorkspaceContext(knownPaths: Set<string>, analysisRoot?: string): 
             targetPrefix: target.replace(/^\.\//, "").replace(/\*$/, ""),
           });
         }
-      } catch {
-        // Ignore malformed tsconfig
+      } catch (err) {
+        console.warn(
+          `[ast-graph] Could not parse tsconfig at ${tsconfigPath}; path aliases ignored: ${err instanceof Error ? err.message : String(err)}`,
+        );
       }
     }
 
