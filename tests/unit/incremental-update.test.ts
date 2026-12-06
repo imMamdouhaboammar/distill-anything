@@ -777,3 +777,89 @@ describe("incremental decision validation (issue #80)", () => {
     );
   });
 });
+
+describe("corrupted prior report recovery", () => {
+  function baseParams(base: string, outDir: string, headSha: string) {
+    return {
+      repoRoot: base,
+      analysisRoot: base,
+      outDir,
+      skillSlug: "my-skill",
+      headSha,
+      modelId: "codex:default",
+      judgeModelId: "codex:default",
+      budget: new BudgetLedger(1.0),
+      minNovelty: 4,
+      skipNovelty: true,
+    };
+  }
+
+  test("truncated report JSON falls back to full instead of throwing", async () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-corrupt-"));
+    try {
+      const outDir = join(base, "out");
+      const skillDir = join(outDir, "my-skill");
+      mkdirSync(skillDir, { recursive: true });
+      // Interrupted write: only an opening brace survived.
+      writeFileSync(join(skillDir, "distill-report.json"), "{");
+
+      const outcome = await runIncrementalUpdate(baseParams(base, outDir, "abc123"));
+
+      expect(outcome.status).toBe("fallback_to_full");
+      if (outcome.status === "fallback_to_full") {
+        expect(outcome.reason).toContain("JSON");
+      }
+      // No output mutation before the recovery decision.
+      expect(readFileSync(join(skillDir, "distill-report.json"), "utf8")).toBe("{");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("report read failures are not classified as malformed JSON", async () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-io-"));
+    try {
+      const outDir = join(base, "out");
+      const reportPath = join(outDir, "my-skill", "distill-report.json");
+      mkdirSync(reportPath, { recursive: true });
+      await expect(runIncrementalUpdate(baseParams(base, outDir, "abc123"))).rejects.toThrow();
+      expect(existsSync(reportPath)).toBe(true);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("schema-invalid report JSON follows the same fallback path", async () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-invalid-"));
+    try {
+      const outDir = join(base, "out");
+      const skillDir = join(outDir, "my-skill");
+      mkdirSync(skillDir, { recursive: true });
+      // Parseable JSON, but not a valid DistillReport.
+      writeFileSync(join(skillDir, "distill-report.json"), JSON.stringify({ version: 42 }));
+
+      const outcome = await runIncrementalUpdate(baseParams(base, outDir, "abc123"));
+
+      expect(outcome.status).toBe("fallback_to_full");
+      expect(readFileSync(join(skillDir, "distill-report.json"), "utf8")).toBe(
+        JSON.stringify({ version: 42 }),
+      );
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("valid report control fixture is unaffected", async () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-valid-"));
+    try {
+      const outDir = join(base, "out");
+      setupSkillOutput(outDir, "my-skill", "abc123");
+
+      const outcome = await runIncrementalUpdate(baseParams(base, outDir, "abc123"));
+
+      expect(outcome.status).toBe("up_to_date");
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
