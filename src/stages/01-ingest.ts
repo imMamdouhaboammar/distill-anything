@@ -115,6 +115,7 @@ export function isTestFilePath(relPath: string): boolean {
   if (
     lower.includes("/tests/") ||
     lower.includes("/__tests__/") ||
+    lower.startsWith("__tests__/") ||
     lower.startsWith("tests/") ||
     lower.startsWith("test/") ||
     lower.includes("/test/")
