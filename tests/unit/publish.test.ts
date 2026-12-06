@@ -423,6 +423,25 @@ describe("publish --set-default config prerequisite", () => {
 });
 
 describe("publish branch handling", () => {
+  test("rejects an occupied non-Git work directory without modifying it", () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "distill-pub-occupied-"));
+    try {
+      const bareRepo = seedBareRepo(sandbox);
+      const skillDir = join(sandbox, "skill");
+      createSampleSkill(skillDir, "alpha-engine", "concurrency", "rust");
+      const workDir = join(sandbox, "work");
+      mkdirSync(workDir);
+      const existingFile = join(workDir, "keep.txt");
+      writeFileSync(existingFile, "keep this file");
+      expect(() => publishSkillToAwesomeRepo({ skillDir, repo: bareRepo, workDir })).toThrow(
+        "Publish work directory is not an empty directory",
+      );
+      expect(readFileSync(existingFile, "utf8")).toBe("keep this file");
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
   test("fails explicitly without pushing when the requested branch does not exist", () => {
     const sandbox = mkdtempSync(join(tmpdir(), "distill-pub-branch-"));
     try {
