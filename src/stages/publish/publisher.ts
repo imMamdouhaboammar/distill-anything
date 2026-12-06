@@ -1,4 +1,4 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -121,21 +121,17 @@ function ensureWorkTree(repoUrl: string, branch: string, workDir: string): void 
         `Publish branch "${branch}" does not exist on ${repoUrl}: ${fetch.stderr}`,
       );
     }
-    rmSync(workDir, { recursive: true, force: true });
+    throw new PublishError(`Failed to fetch branch "${branch}" from ${repoUrl}: ${fetch.stderr}`);
   }
 
+  if (existsSync(workDir) && readdirSync(workDir).length > 0) {
+    throw new PublishError(`Publish work directory is not an empty directory: ${workDir}`);
+  }
   mkdirSync(workDir, { recursive: true });
   const clone = runGit(["clone", "--depth", "1", "--branch", branch, repoUrl, workDir], workDir);
   if (clone.status !== 0) {
-    if (!remoteBranchExists(repoUrl, branch, resolve(workDir, ".."))) {
-      throw new PublishError(
-        `Publish branch "${branch}" does not exist on ${repoUrl}: ${clone.stderr}`,
-      );
-    }
-    const fallback = runGit(["clone", repoUrl, workDir], workDir);
-    if (fallback.status !== 0) {
-      throw new PublishError(`Failed to clone ${repoUrl}: ${clone.stderr || fallback.stderr}`);
-    }
+    // Let Git clean up its own clone output. Never delete the caller's work directory.
+    throw new PublishError(`Failed to clone branch "${branch}" from ${repoUrl}: ${clone.stderr}`);
   }
 }
 
