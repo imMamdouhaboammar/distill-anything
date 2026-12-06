@@ -34,6 +34,7 @@ export const LoadedSkillPatternSchema = z.object({
 });
 
 export const LoadedSkillSchema = z.object({
+  sourceSkillId: z.string().min(1),
   skillDir: z.string().min(1),
   report: DistillReportSchema,
   patterns: z.array(LoadedSkillPatternSchema).min(1),

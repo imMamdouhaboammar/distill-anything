@@ -243,6 +243,7 @@ export function parsePatternMarkdown(
 export function loadDistilledSkills(inputs: string[]): LoadedSkill[] {
   const skillDirs = discoverSkillDirs(inputs);
   const loaded: LoadedSkill[] = [];
+  const usedSourceIds = new Set<string>();
 
   for (const dir of skillDirs) {
     const reportRaw = readFileSync(join(dir, "distill-report.json"), "utf8");
@@ -268,11 +269,25 @@ export function loadDistilledSkills(inputs: string[]): LoadedSkill[] {
       throw new MergeInputError(`Skill "${dir}" has no pattern files in references/patterns/.`);
     }
 
-    const patterns = patternFiles.map((f) =>
+    const parsedPatterns = patternFiles.map((f) =>
       parsePatternMarkdown(readFileSync(join(patternsDir, f), "utf8"), report, f, rulesByTitle),
     );
 
-    loaded.push({ skillDir: dir, report, patterns });
+    // Distinct inputs can share a display slug; give each input a unique stable
+    // source identity so slug+patternId index keys never collide across inputs.
+    // The report's skillSlug stays untouched for display purposes.
+    const baseSourceId = report.profile.skillSlug;
+    let sourceSkillId = baseSourceId;
+    for (let n = 2; usedSourceIds.has(sourceSkillId); n++) {
+      sourceSkillId = `${baseSourceId}-${n}`;
+    }
+    usedSourceIds.add(sourceSkillId);
+    const patterns =
+      sourceSkillId === baseSourceId
+        ? parsedPatterns
+        : parsedPatterns.map((p) => ({ ...p, sourceSkillId }));
+
+    loaded.push({ skillDir: dir, report, sourceSkillId, patterns });
   }
 
   return loaded;
@@ -721,7 +736,7 @@ export async function mergeSkills(params: {
 }) {
   const loadedSkills = loadDistilledSkills(params.skillDirs);
   const compactSkills = loadedSkills.map((s) => ({
-    skillId: s.report.profile.skillSlug,
+    skillId: s.sourceSkillId,
     repoName: s.report.profile.repoName,
     source: s.report.profile.source,
     commitSha: s.report.profile.commitSha,
