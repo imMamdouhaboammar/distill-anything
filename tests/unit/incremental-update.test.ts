@@ -493,6 +493,74 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       rmSync(base, { recursive: true, force: true });
     }
   }, 30_000);
+
+  test("does not record docs_only or advance the baseline when the stored baseline is missing (shallow clone)", async () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-shallow-"));
+    try {
+      const repoDir = join(base, "repo");
+      const outDir = join(base, "out");
+      mkdirSync(join(repoDir, "src"), { recursive: true });
+      runGit(["init"], repoDir);
+      runGit(["config", "user.email", "test@example.com"], repoDir);
+      runGit(["config", "user.name", "Test"], repoDir);
+      writeFileSync(join(repoDir, "src/cache.ts"), "export const x = 1;\n");
+      runGit(["add", "."], repoDir);
+      runGit(["commit", "-m", "init"], repoDir);
+      const firstSha = runGit(["rev-parse", "HEAD"], repoDir);
+
+      // Real source change in the second commit
+      writeFileSync(join(repoDir, "src/cache.ts"), "export const x = 2;\n");
+      runGit(["add", "."], repoDir);
+      runGit(["commit", "-m", "feat: change source"], repoDir);
+      const secondSha = runGit(["rev-parse", "HEAD"], repoDir);
+
+      // Sanity: the same range computes fine in the full clone
+      const okDelta = computeGitDelta(repoDir, firstSha, secondSha);
+      expect(okDelta.deltaOk).toBe(true);
+      expect(okDelta.changedSourceFiles).toEqual(["src/cache.ts"]);
+
+      // Shallow clone: HEAD is present but the baseline commit object is pruned
+      const shallowDir = join(base, "shallow");
+      runGit(["clone", "--depth", "1", `file://${repoDir}`, shallowDir], base);
+      expect(runGit(["rev-parse", "HEAD"], shallowDir)).toBe(secondSha);
+      const probe = Bun.spawnSync(["git", "diff", "--name-only", `${firstSha}..${secondSha}`], {
+        cwd: shallowDir,
+        stdout: "pipe",
+        stderr: "pipe",
+      });
+      expect(probe.exitCode).not.toBe(0);
+
+      setupSkillOutput(outDir, "my-skill", firstSha);
+
+      const delta = computeGitDelta(shallowDir, firstSha, secondSha);
+      expect(delta.deltaOk).toBe(false);
+
+      const budget = new BudgetLedger(1.0);
+      const outcome = await runIncrementalUpdate({
+        repoRoot: shallowDir,
+        analysisRoot: shallowDir,
+        outDir,
+        skillSlug: "my-skill",
+        headSha: secondSha,
+        modelId: "codex:default",
+        judgeModelId: "codex:default",
+        budget,
+        minNovelty: 4,
+        skipNovelty: true,
+      });
+
+      expect(outcome.status).toBe("fallback_to_full");
+      expect(budget.getTotalCostUsd()).toBe(0);
+      const storedReport = JSON.parse(
+        readFileSync(join(outDir, "my-skill/distill-report.json"), "utf8"),
+      ) as DistillReport;
+      expect(storedReport.profile.commitSha).toBe(firstSha);
+      expect(storedReport.updateHistory ?? []).toEqual([]);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+    // Builds two repos plus a shallow clone; needs more than the default 5s test timeout.
+  }, 60_000);
 });
 
 describe("semantic config and manifests count as source changes", () => {
