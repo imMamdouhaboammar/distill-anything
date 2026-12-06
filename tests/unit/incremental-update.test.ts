@@ -45,7 +45,11 @@ function runGit(args: string[], cwd: string): string {
   return new TextDecoder().decode(proc.stdout).trim();
 }
 
-function setupSkillOutput(outDir: string, slug: string, commitSha: string): DistillReport {
+const fixtureSource = "https://github.com/example/distill-fixture";
+
+function setupSkillOutput(
+  outDir: string, slug: string, commitSha: string, identity?: { source?: string; subpath?: string },
+): DistillReport {
   const skillDir = join(outDir, slug);
   const patternsDir = join(skillDir, "references", "patterns");
   mkdirSync(patternsDir, { recursive: true });
@@ -55,11 +59,11 @@ function setupSkillOutput(outDir: string, slug: string, commitSha: string): Dist
     tool: "distill-anything",
     provider: "codex",
     profile: {
-      source: "local",
+      source: identity?.source ?? fixtureSource,
       repoName: slug,
       skillSlug: slug,
       commitSha,
-      subpath: ".",
+      subpath: identity?.subpath ?? ".",
       analyzedAt: new Date().toISOString(),
       primaryLanguage: "typescript",
       languages: [{ language: "typescript", fileCount: 2, loc: 50, sharePercent: 100 }],
@@ -218,6 +222,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       const budget = new BudgetLedger(1.0);
 
       const outcome = await runIncrementalUpdate({
+        source: fixtureSource,
         repoRoot: repoDir,
         analysisRoot: repoDir,
         outDir,
@@ -264,6 +269,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
 
       const budget = new BudgetLedger(1.0);
       const outcome = await runIncrementalUpdate({
+        source: fixtureSource,
         repoRoot: repoDir,
         analysisRoot: repoDir,
         outDir,
@@ -468,7 +474,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       runGit(["commit", "-m", "init"], repoDir);
       const headSha = runGit(["rev-parse", "HEAD"], repoDir);
 
-      setupSkillOutput(outDir, "my-skill", headSha);
+      setupSkillOutput(outDir, "my-skill", headSha, { source: repoDir });
 
       const proc = Bun.spawnSync(
         ["bun", "run", "bin/distill-anything.ts", repoDir, "--update", "--json", "--out", outDir, "--name", "my-skill"],
@@ -503,7 +509,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       runGit(["commit", "-m", "init"], repoDir);
       const headSha = runGit(["rev-parse", "HEAD"], repoDir);
 
-      setupSkillOutput(outDir, "my-skill", headSha);
+      setupSkillOutput(outDir, "my-skill", headSha, { source: repoDir });
 
       const proc = Bun.spawnSync(
         ["bun", "run", "bin/distill-anything.ts", repoDir, "--update", "--out", outDir, "--name", "my-skill"],
@@ -560,6 +566,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
 
       const budget = new BudgetLedger(1.0);
       const outcome = await runIncrementalUpdate({
+        source: fixtureSource,
         repoRoot: shallowDir,
         analysisRoot: shallowDir,
         outDir,
@@ -955,6 +962,132 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       rmSync(base, { recursive: true, force: true });
     }
   });
+
+  test("rejects baseline reuse when the analysis subpath changed at the same commit", async () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-scope-"));
+    try {
+      const repoDir = join(base, "repo");
+      const outDir = join(base, "out");
+      mkdirSync(join(repoDir, "packages/a/src"), { recursive: true });
+      mkdirSync(join(repoDir, "packages/b/src"), { recursive: true });
+      runGit(["init"], repoDir);
+      runGit(["config", "user.email", "test@example.com"], repoDir);
+      runGit(["config", "user.name", "Test"], repoDir);
+      writeFileSync(join(repoDir, "packages/a/src/index.ts"), "export const a = 1;\n");
+      writeFileSync(join(repoDir, "packages/b/src/index.ts"), "export const b = 2;\n");
+      runGit(["add", "."], repoDir);
+      runGit(["commit", "-m", "init"], repoDir);
+      const headSha = runGit(["rev-parse", "HEAD"], repoDir);
+
+      // Prior distillation covered packages/a only, at this exact commit.
+      setupSkillOutput(outDir, "my-skill", headSha, { source: repoDir, subpath: "packages/a" });
+      const budget = new BudgetLedger(1.0);
+
+      const outcome = await runIncrementalUpdate({
+        repoRoot: repoDir,
+        analysisRoot: join(repoDir, "packages/b"),
+        outDir,
+        skillSlug: "my-skill",
+        headSha,
+        source: repoDir,
+        modelId: "codex:default",
+        judgeModelId: "codex:default",
+        budget,
+        minNovelty: 4,
+        skipNovelty: true,
+      });
+
+      expect(outcome.status).toBe("baseline_mismatch");
+      expect(budget.getTotalCostUsd()).toBe(0);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects baseline reuse when the source repository identity differs at the same commit", async () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-source-"));
+    try {
+      const repoDir = join(base, "repo");
+      const outDir = join(base, "out");
+      mkdirSync(join(repoDir, "src"), { recursive: true });
+      runGit(["init"], repoDir);
+      runGit(["config", "user.email", "test@example.com"], repoDir);
+      runGit(["config", "user.name", "Test"], repoDir);
+      writeFileSync(join(repoDir, "src/cache.ts"), "export const x = 1;\n");
+      runGit(["add", "."], repoDir);
+      runGit(["commit", "-m", "init"], repoDir);
+      const headSha = runGit(["rev-parse", "HEAD"], repoDir);
+
+      setupSkillOutput(outDir, "my-skill", headSha, {
+        source: "https://example-token@github.com/example/repo-a",
+      });
+      const reportPath = join(outDir, "my-skill", "distill-report.json");
+      const before = readFileSync(reportPath, "utf8");
+      const budget = new BudgetLedger(1.0);
+
+      const outcome = await runIncrementalUpdate({
+        repoRoot: repoDir,
+        analysisRoot: repoDir,
+        outDir,
+        skillSlug: "my-skill",
+        headSha,
+        source: "https://github.com/example/repo-b",
+        modelId: "codex:default",
+        judgeModelId: "codex:default",
+        budget,
+        minNovelty: 4,
+        skipNovelty: true,
+      });
+
+      expect(outcome.status).toBe("baseline_mismatch");
+      if (outcome.status === "baseline_mismatch") expect(outcome.reason).not.toContain("example-token");
+      expect(readFileSync(reportPath, "utf8")).toBe(before);
+      expect(budget.getTotalCostUsd()).toBe(0);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  test("treats equivalent source spellings (.git suffix) as the same identity", async () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-canon-"));
+    try {
+      const repoDir = join(base, "repo");
+      const outDir = join(base, "out");
+      mkdirSync(join(repoDir, "src"), { recursive: true });
+      runGit(["init"], repoDir);
+      runGit(["config", "user.email", "test@example.com"], repoDir);
+      runGit(["config", "user.name", "Test"], repoDir);
+      writeFileSync(join(repoDir, "src/cache.ts"), "export const x = 1;\n");
+      runGit(["add", "."], repoDir);
+      runGit(["commit", "-m", "init"], repoDir);
+      const headSha = runGit(["rev-parse", "HEAD"], repoDir);
+
+      setupSkillOutput(outDir, "my-skill", headSha, {
+        source: "https://github.com/example/repo-a.git",
+        subpath: ".",
+      });
+      const budget = new BudgetLedger(1.0);
+
+      const outcome = await runIncrementalUpdate({
+        repoRoot: repoDir,
+        analysisRoot: repoDir,
+        outDir,
+        skillSlug: "my-skill",
+        headSha,
+        source: "https://github.com/example/repo-a",
+        modelId: "codex:default",
+        judgeModelId: "codex:default",
+        budget,
+        minNovelty: 4,
+        skipNovelty: true,
+      });
+
+      expect(outcome.status).toBe("up_to_date");
+      expect(budget.getTotalCostUsd()).toBe(0);
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("semantic config and manifests count as source changes", () => {
@@ -1034,6 +1167,7 @@ describe("semantic config and manifests count as source changes", () => {
 
       const budget = new BudgetLedger(1.0);
       const outcome = await runIncrementalUpdate({
+        source: fixtureSource,
         repoRoot: repoDir,
         analysisRoot: repoDir,
         outDir,
@@ -1180,6 +1314,7 @@ describe("corrupted prior report recovery", () => {
       outDir,
       skillSlug: "my-skill",
       headSha,
+      source: fixtureSource,
       modelId: "codex:default",
       judgeModelId: "codex:default",
       budget: new BudgetLedger(1.0),
