@@ -353,8 +353,6 @@ export async function applyIncrementalDecisions(params: {
     const dep = depMap.get(rec.patternId);
     if (dep) {
       deprecated += 1;
-      const oldPath = join(patternsDir, rec.filename);
-      if (existsSync(oldPath)) rmSync(oldPath, { force: true });
       if (dep.replacementPattern) {
         replacementCandidates.push(dep.replacementPattern);
       }
@@ -419,18 +417,12 @@ export async function applyIncrementalDecisions(params: {
     }
   }
 
-  // Write updated pattern files (preserving unchanged files verbatim)
-  finalPatterns.forEach((item, idx) => {
-    const num = String(idx + 1).padStart(2, "0");
-    const filename = `${num}-${item.vp.pattern.id}.md`;
-    const targetPath = join(patternsDir, filename);
-    if (item.preservedMarkdown !== undefined) {
-      writeFileSync(targetPath, item.preservedMarkdown);
-    } else {
-      const { markdown } = renderPatternFile(item.vp, params.report.profile.primaryLanguage);
-      writeFileSync(targetPath, markdown);
-    }
-  });
+  // Finish novelty, grounding, and rendering before changing any existing pattern.
+  const stagedPatterns = finalPatterns.map((item, idx) => ({
+    filename: `${String(idx + 1).padStart(2, "0")}-${item.vp.pattern.id}.md`,
+    markdown: item.preservedMarkdown ?? renderPatternFile(item.vp, params.report.profile.primaryLanguage).markdown,
+  }));
+  const writtenFilenames = new Set(stagedPatterns.map((item) => item.filename));
 
   const updatedProfile: RepoProfile = {
     ...params.report.profile,
@@ -445,7 +437,7 @@ export async function applyIncrementalDecisions(params: {
     unverified: params.skipNovelty,
     groundingMode: params.report.groundingMode ?? "verified_disk",
   });
-  writeFileSync(join(params.outSkillDir, "SKILL.md"), skillMd);
+
 
   const historyEntry: UpdateHistoryEntry = {
     fromSha: params.fromSha,
@@ -467,7 +459,15 @@ export async function applyIncrementalDecisions(params: {
     updateHistory: [...(params.report.updateHistory ?? []), historyEntry],
   };
 
+  for (const { filename, markdown } of stagedPatterns) {
+    writeFileSync(join(patternsDir, filename), markdown);
+  }
+  writeFileSync(join(params.outSkillDir, "SKILL.md"), skillMd);
   writeFileSync(join(params.outSkillDir, "distill-report.json"), JSON.stringify(updatedReport, null, 2));
+  // Remove obsolete names only after the replacement patterns and metadata exist.
+  for (const { filename } of existing) {
+    if (!writtenFilenames.has(filename)) rmSync(join(patternsDir, filename), { force: true });
+  }
   return { promoted, added, deprecated, report: updatedReport };
 }
 

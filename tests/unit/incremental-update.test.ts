@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { BudgetLedger } from "../../src/core/budget";
+import { BudgetExceededError, BudgetLedger } from "../../src/core/budget";
 import { parseCliArgs } from "../../src/cli/args";
 import { countTokens } from "../../src/core/tokens";
 import {
@@ -561,6 +561,99 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
     }
     // Builds two repos plus a shallow clone; needs more than the default 5s test timeout.
   }, 60_000);
+
+  test("leaves the prior skill untouched when the novelty gate fails after a deprecation decision", async () => {
+    const base = mkdtempSync(join(tmpdir(), "distill-inc-atomic-"));
+    try {
+      const repoDir = join(base, "repo");
+      const outDir = join(base, "out");
+      mkdirSync(join(repoDir, "src"), { recursive: true });
+      writeFileSync(
+        join(repoDir, "src/replacement.ts"),
+        [
+          "export function replacementHelper(): number {",
+          "  const base = 40;",
+          "  return base + 2;",
+          "}",
+        ].join("\n") + "\n",
+      );
+
+      const report = setupSkillOutput(outDir, "my-skill", "aaaa1111");
+      const skillDir = join(outDir, "my-skill");
+      const patternsDir = join(skillDir, "references", "patterns");
+      const watched = [
+        join(skillDir, "SKILL.md"),
+        join(skillDir, "distill-report.json"),
+        join(patternsDir, "01-experimental-cache.md"),
+        join(patternsDir, "02-legacy-helper.md"),
+      ];
+      const before = watched.map((p) => readFileSync(p, "utf8"));
+
+      // Zero budget: the novelty judge call for the grounded replacement
+      // rejects with BudgetExceededError after the deprecation decision.
+      const budget = new BudgetLedger(0);
+      await expect(
+        applyIncrementalDecisions({
+          outSkillDir: skillDir,
+          report,
+          fromSha: "aaaa1111",
+          toSha: "bbbb2222",
+          analysisRoot: repoDir,
+          decisions: {
+            promotions: [],
+            deprecations: [
+              {
+                patternId: "legacy-helper",
+                reason: "Replaced by replacement-helper.",
+                replacementPattern: {
+                  id: "replacement-helper",
+                  title: "Replacement Helper",
+                  category: "architecture",
+                  maturityTag: "production_proven",
+                  evidenceStatus: "seen_explicit",
+                  problemStatement: "Legacy helper is unmaintainable.",
+                  naiveApproach: "Keep patching the legacy helper in place.",
+                  repoApproach: "Delegate to the replacement helper module.",
+                  tradeOffs: ["One-time migration of existing callers."],
+                  whenToApply: ["When replacing a legacy helper with a maintained module."],
+                  antiTriggers: ["When the legacy helper is still the only implementation."],
+                  transferableRule: "Replace legacy helpers behind a single maintained module.",
+                  citations: [
+                    {
+                      filePath: "src/replacement.ts",
+                      startLine: 1,
+                      endLine: 4,
+                      verbatimSnippet: [
+                        "export function replacementHelper(): number {",
+                        "  const base = 40;",
+                        "  return base + 2;",
+                        "}",
+                      ].join("\n"),
+                    },
+                  ],
+                },
+              },
+            ],
+            additions: [],
+          },
+          judgeModelId: "codex:default",
+          budget,
+          minNovelty: 4,
+          skipNovelty: false,
+        }),
+      ).rejects.toThrow(BudgetExceededError);
+
+      // The failed update must not have mutated the last consistent skill:
+      // the deprecated pattern file, its sibling, the index, and the report
+      // are all byte-identical to before the attempt.
+      watched.forEach((p, i) => {
+        expect(existsSync(p)).toBe(true);
+        expect(readFileSync(p, "utf8")).toBe(before[i]!);
+      });
+    } finally {
+      rmSync(base, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("semantic config and manifests count as source changes", () => {
