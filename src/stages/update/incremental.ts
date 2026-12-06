@@ -77,11 +77,17 @@ const NON_SOURCE_FILES = new Set([
   ".editorconfig",
 ]);
 
+/** Manifests and compiler configs change runtime/build behavior, so they count as source despite their extension. */
+function isSemanticConfigFile(base: string): boolean {
+  return base === "package.json" || /^tsconfig(\..+)?\.json$/.test(base);
+}
+
 /** Returns true if a changed path is docs, CI, lockfile, or non-source asset. */
 export function isNonSourceDeltaFile(relPath: string): boolean {
   const norm = relPath.replace(/\\/g, "/");
   const base = basename(norm);
   if (NON_SOURCE_FILES.has(base)) return true;
+  if (isSemanticConfigFile(base)) return false;
   if (
     norm.startsWith(".github/") ||
     norm.startsWith("docs/") ||
