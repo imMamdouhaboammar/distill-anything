@@ -132,3 +132,18 @@ describe("Skill Compiler decision table title escaping", () => {
     expect(cellCount(row)).toBe(5);
   });
 });
+
+
+it("refuses an oversized pattern rather than shortening its anti-trigger", () => {
+  const vp = makeVerifiedPattern(2);
+  vp.pattern.antiTriggers = [Array.from({ length: 1500 }, (_, i) => `constraint${i}`).join(" ")];
+  expect(() => renderPatternFile(vp, "typescript")).toThrow(/900-token cap/);
+});
+
+it("refuses an oversized index rather than shortening operating constraints", () => {
+  expect(() => renderSkillIndex({
+    profile: mockProfile,
+    operatingConstraints: [Array.from({ length: 1200 }, (_, i) => `constraint${i}`).join(" ")],
+    patterns: [makeVerifiedPattern(2)],
+  })).toThrow(/1200-token cap/);
+});

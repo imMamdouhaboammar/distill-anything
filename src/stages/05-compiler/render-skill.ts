@@ -135,5 +135,5 @@ export function renderSkillIndex(params: {
     }
   }
 
-  return { markdown, tokenCount: countTokens(markdown) };
+  throw new Error(`SKILL.md for "${params.profile.skillSlug}" exceeds the ${SKILL_INDEX_HARD_CAP}-token cap (${countTokens(markdown)} tokens) without shortening its operating constraints.`);
 }

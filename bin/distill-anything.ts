@@ -1,5 +1,5 @@
 #!/usr/bin/env bun
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { CommanderError } from "commander";
@@ -17,6 +17,7 @@ import { GroundingFailureError, minePatterns, type MiningResult } from "../src/s
 import { extractPatternsFromFindings } from "../src/stages/03-miner/from-findings";
 import { runNoveltyGate } from "../src/stages/04-novelty/judge";
 import { renderPatternFile } from "../src/stages/05-compiler/render-pattern";
+import { writeCompiledArtifact } from "../src/stages/05-compiler/write-patterns";
 import { renderSkillIndex } from "../src/stages/05-compiler/render-skill";
 import { aggregateMergedMaturity, MergeInputError, MergeNoGroundedPatternsError, mergeSkills } from "../src/stages/06-merge/synthesize";
 import { formatOrgScanTable, scanOrganization } from "../src/stages/org-scan/scanner";
@@ -801,13 +802,10 @@ function compileAndWriteSkill(params: {
   dropped: DroppedPatternLog[];
   budget: BudgetLedger;
 }): DistillReport {
-  const patternsDir = join(params.outSkillDir, "references/patterns");
-  mkdirSync(patternsDir, { recursive: true });
-  params.kept.forEach((vp, idx) => {
-    const filename = `${String(idx + 1).padStart(2, "0")}-${vp.pattern.id}.md`;
-    const { markdown } = renderPatternFile(vp, params.profile.primaryLanguage);
-    writeFileSync(join(patternsDir, filename), markdown);
-  });
+  const files = params.kept.map((vp, idx) => ({
+    filename: `${String(idx + 1).padStart(2, "0")}-${vp.pattern.id}.md`,
+    markdown: renderPatternFile(vp, params.profile.primaryLanguage).markdown,
+  }));
 
   const { markdown: skillMd, tokenCount: skillIndexTokens } = renderSkillIndex({
     profile: params.profile,
@@ -816,7 +814,6 @@ function compileAndWriteSkill(params: {
     unverified: params.options.skipNovelty,
     groundingMode: params.groundingMode,
   });
-  writeFileSync(join(params.outSkillDir, "SKILL.md"), skillMd);
 
   const partialOverlapPatterns = params.kept
     .filter((vp) => vp.audit.noveltyScore === 3)
@@ -827,18 +824,25 @@ function compileAndWriteSkill(params: {
       note: "Partial Baseline Overlap (3/5) — retained under min-novelty=3; verify value against your target model",
     }));
 
-  return writeDistillReport({
-    outSkillDir: params.outSkillDir,
-    providerName: params.providerName,
-    profile: params.profile,
-    groundingMode: params.groundingMode,
-    minNovelty: params.options.minNovelty,
-    mined: params.mined,
-    patternsKept: params.kept.length,
-    dropped: params.dropped,
-    budget: params.budget,
-    skillIndexTokens,
-    partialOverlapPatterns,
+  return writeCompiledArtifact({
+    skillDir: params.outSkillDir,
+    files,
+    writeMetadata: () => {
+      writeFileSync(join(params.outSkillDir, "SKILL.md"), skillMd);
+      return writeDistillReport({
+        outSkillDir: params.outSkillDir,
+        providerName: params.providerName,
+        profile: params.profile,
+        groundingMode: params.groundingMode,
+        minNovelty: params.options.minNovelty,
+        mined: params.mined,
+        patternsKept: params.kept.length,
+        dropped: params.dropped,
+        budget: params.budget,
+        skillIndexTokens,
+        partialOverlapPatterns,
+      });
+    },
   });
 }
 
@@ -872,6 +876,10 @@ async function handleDistillMode(
     const providerName = parseModelId(exec.effectiveModel).provider;
 
     if (kept.length === 0) {
+      if (existsSync(join(outSkillDir, "SKILL.md"))) {
+        reporter.error("Zero patterns survived the Novelty Gate. Existing skill left unchanged.");
+        return 4;
+      }
       writeDistillReport({
         outSkillDir,
         providerName,
