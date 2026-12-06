@@ -65,11 +65,25 @@ export function mineHighSignalCommits(params: {
   maxCommits: number;
   tokenBudget: number;
   coreFilePaths: Set<string>;
+  /** Repository-relative analysis subpath (e.g. "packages/core"); scopes all git calls to it. */
+  subpath?: string | undefined;
 }): SignalCommit[] {
   if (params.maxCommits <= 0 || params.tokenBudget <= 0) return [];
 
+  const normalizedSubpath = params.subpath
+    ?.replace(/\\/g, "/")
+    .replace(/^\/+|\/+$/g, "");
+  const scope =
+    normalizedSubpath && normalizedSubpath !== "." ? normalizedSubpath : undefined;
+  const pathspecArgs = scope ? ["--", scope] : [];
+  // Git reports paths repo-relative; coreFilePaths are analysis-relative.
+  const toAnalysisPath = (filePath: string): string =>
+    scope && filePath.startsWith(`${scope}/`)
+      ? filePath.slice(scope.length + 1)
+      : filePath;
+
   const logRaw = runGit(
-    ["log", `-n`, String(params.gitDepth), "--no-merges", "--format=%H%x1f%s%x1f%ad%x1f%b%x1e", "--date=short"],
+    ["log", `-n`, String(params.gitDepth), "--no-merges", "--format=%H%x1f%s%x1f%ad%x1f%b%x1e", "--date=short", ...pathspecArgs],
     params.repoRoot,
   );
   if (!logRaw.trim()) return [];
@@ -115,7 +129,7 @@ export function mineHighSignalCommits(params: {
     }
     keywordMatches += 1;
 
-    const numstat = runGit(["show", "--numstat", "--format=", sha], params.repoRoot);
+    const numstat = runGit(["show", "--numstat", "--format=", sha, ...pathspecArgs], params.repoRoot);
     let filesChanged = 0;
     let totalLinesChanged = 0;
     let touchesCore = false;
@@ -125,7 +139,7 @@ export function mineHighSignalCommits(params: {
       if (!parsed) continue;
       filesChanged += 1;
       totalLinesChanged += parsed.ins + parsed.del;
-      if (params.coreFilePaths.has(parsed.filePath)) {
+      if (params.coreFilePaths.has(toAnalysisPath(parsed.filePath))) {
         touchesCore = true;
       }
     }
@@ -154,7 +168,7 @@ export function mineHighSignalCommits(params: {
     for (const c of scannedCommits) {
       if (FALLBACK_EXCLUDE_REGEX.test(c.subject)) continue;
 
-      const numstat = runGit(["show", "--numstat", "--format=", c.sha], params.repoRoot);
+      const numstat = runGit(["show", "--numstat", "--format=", c.sha, ...pathspecArgs], params.repoRoot);
       let filesChanged = 0;
       let totalLinesChanged = 0;
       const coreFilesTouched = new Set<string>();
@@ -165,8 +179,9 @@ export function mineHighSignalCommits(params: {
         if (EXCLUDED_DIFF_FILE_REGEX.test(parsed.filePath)) continue;
         filesChanged += 1;
         totalLinesChanged += parsed.ins + parsed.del;
-        if (params.coreFilePaths.has(parsed.filePath)) {
-          coreFilesTouched.add(parsed.filePath);
+        const analysisPath = toAnalysisPath(parsed.filePath);
+        if (params.coreFilePaths.has(analysisPath)) {
+          coreFilesTouched.add(analysisPath);
         }
       }
 
@@ -195,7 +210,7 @@ export function mineHighSignalCommits(params: {
 
   for (const c of candidates) {
     if (selected.length >= commitLimit) break;
-    const rawDiff = runGit(["show", "--stat", "-U5", "--format=", c.sha], params.repoRoot);
+    const rawDiff = runGit(["show", "--stat", "-U5", "--format=", c.sha, ...pathspecArgs], params.repoRoot);
     const cleanedDiff = stripLockfileHunks(rawDiff).trim();
     if (!cleanedDiff) continue;
 
