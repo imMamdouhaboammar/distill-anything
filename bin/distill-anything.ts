@@ -29,7 +29,7 @@ import {
 } from "../src/stages/publish/publisher";
 import { DiscussError, openSkillDiscussion } from "../src/stages/publish/discuss";
 import { runIncrementalUpdate } from "../src/stages/update/incremental";
-import type { VerifiedPattern } from "../src/schemas/novelty";
+import { skippedNoveltyAudit, type VerifiedPattern } from "../src/schemas/novelty";
 import type { RepoProfile } from "../src/schemas/repo-profile";
 import type { DistillReport, DroppedPatternLog, GroundingMode } from "../src/schemas/report";
 
@@ -501,6 +501,7 @@ function writeMergedArtifacts(
     groundingFailures: 0,
     patternsKept: merged.compiledPatterns.length,
     patternsDropped: merged.droppedPatterns,
+    noveltyGateSkipped: true,
     mergedFrom: merged.loadedSkills.map((s) => ({
       skillSlug: s.report.profile.skillSlug,
       repoName: s.report.profile.repoName,
@@ -640,13 +641,7 @@ async function runNoveltyFilter(params: {
       pattern: p,
       groundingVerified: params.groundingMode === "verified_disk",
       blindBaselineSummary: "Skipped via --skip-novelty",
-      audit: {
-        noveltyScore: 4,
-        transferabilityScore: 4,
-        antiTriggerQuality: "adequate" as const,
-        verdict: "keep" as const,
-        reasoning: "Novelty gate bypassed via --skip-novelty.",
-      },
+      audit: skippedNoveltyAudit(),
     }));
     return { kept, dropped: [...params.mined.droppedByGrounder] };
   }
@@ -683,6 +678,7 @@ function writeDistillReport(params: {
   skillIndexTokens: number;
   partialOverlapPatterns?: DistillReport["partialOverlapPatterns"];
   keptPatterns?: VerifiedPattern[];
+  noveltyGateSkipped?: boolean;
 }): DistillReport {
   const report: DistillReport = {
     version: "1.0",
@@ -692,6 +688,7 @@ function writeDistillReport(params: {
     outputPath: params.outSkillDir,
     groundingMode: params.groundingMode,
     minNovelty: params.minNovelty,
+    noveltyGateSkipped: params.noveltyGateSkipped ?? false,
     totalCandidatesExtracted: params.mined.totalCandidatesExtracted,
     groundingFailures: params.mined.groundingFailures,
     patternsKept: params.patternsKept,
@@ -834,7 +831,7 @@ function compileAndWriteSkill(params: {
     .map((vp) => ({
       patternId: vp.pattern.id,
       title: vp.pattern.title,
-      noveltyScore: vp.audit.noveltyScore,
+      noveltyScore: 3,
       note: "Partial Baseline Overlap (3/5) — retained under min-novelty=3; verify value against your target model",
     }));
 
@@ -856,6 +853,7 @@ function compileAndWriteSkill(params: {
         skillIndexTokens,
         partialOverlapPatterns,
         keptPatterns: params.kept,
+        noveltyGateSkipped: params.kept.some((vp) => vp.audit.status === "skipped"),
       });
     },
   });
@@ -903,6 +901,7 @@ async function handleDistillMode(
         minNovelty: options.minNovelty,
         mined: stage.mined,
         patternsKept: 0,
+        noveltyGateSkipped: options.skipNovelty,
         dropped,
         budget,
         skillIndexTokens: 0,

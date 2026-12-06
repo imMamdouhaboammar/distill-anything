@@ -1,3 +1,4 @@
+import { hasLegacyNoveltySkipHeading, readNoveltyScores } from "../../schemas/novelty";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve } from "node:path";
 import type { BudgetLedger } from "../../core/budget";
@@ -152,6 +153,7 @@ export function parsePatternMarkdown(
   report: DistillReport,
   filename: string,
   rulesByTitle?: Map<string, string>,
+  legacySkipped = false,
 ): LoadedSkillPattern {
   const titleMatch = md.match(/^#\s+(.+)$/m);
   const title = titleMatch?.[1]?.trim();
@@ -162,13 +164,11 @@ export function parsePatternMarkdown(
   const categoryRaw = md.match(/^-\s+\*\*Category\*\*:\s+`([^`]+)`/m)?.[1];
   const maturityRaw = md.match(/^-\s+\*\*Maturity\*\*:\s+`([^`]+)`/m)?.[1];
   const evidenceRaw = md.match(/^-\s+\*\*Evidence\*\*:\s+`([^`]+)`/m)?.[1];
-  const auditMatch = md.match(/^-\s+\*\*Novelty Audit\*\*:\s+`(\d+)\/5`\s+\(Transferability:\s+`(\d+)\/5`\)/m);
 
   const category = PatternCategorySchema.parse(categoryRaw ?? "architecture");
   const maturityTag = MaturityTagSchema.parse(maturityRaw ?? "production_proven");
   const evidenceStatus = evidenceRaw === "inferred_from_code" ? "inferred_from_code" : "seen_explicit";
-  const noveltyScore = auditMatch?.[1] ? Number(auditMatch[1]) : 4;
-  const transferabilityScore = auditMatch?.[2] ? Number(auditMatch[2]) : 4;
+  const scores = legacySkipped ? undefined : readNoveltyScores(md);
 
   const problemStatement = extractSection(md, "Problem");
   const naiveApproach = extractSection(md, "Default Approach (And Why It Breaks)");
@@ -229,8 +229,9 @@ export function parsePatternMarkdown(
     category,
     maturityTag,
     evidenceStatus,
-    noveltyScore,
-    transferabilityScore,
+    noveltyAuditStatus: scores ? "evaluated" : "skipped",
+    noveltyScore: scores?.noveltyScore ?? null,
+    transferabilityScore: scores?.transferabilityScore ?? null,
     problemStatement: problemStatement || title,
     naiveApproach: naiveApproach || "Standard ad-hoc implementation.",
     repoApproach: repoApproach || title,
@@ -263,6 +264,9 @@ export function loadDistilledSkills(inputs: string[]): LoadedSkill[] {
     }
 
     const rulesByTitle = extractTransferableRulesFromSkillMd(dir);
+    const indexPath = join(dir, "SKILL.md");
+    const legacySkipped = report.noveltyGateSkipped === undefined && existsSync(indexPath) &&
+      hasLegacyNoveltySkipHeading(readFileSync(indexPath, "utf8"));
     const patternsDir = join(dir, "references", "patterns");
     const patternFiles = readdirSync(patternsDir)
       .filter((f) => f.endsWith(".md"))
@@ -273,7 +277,7 @@ export function loadDistilledSkills(inputs: string[]): LoadedSkill[] {
     }
 
     const parsedPatterns = patternFiles.map((f) =>
-      parsePatternMarkdown(readFileSync(join(patternsDir, f), "utf8"), report, f, rulesByTitle),
+      parsePatternMarkdown(readFileSync(join(patternsDir, f), "utf8"), report, f, rulesByTitle, legacySkipped),
     );
 
     const duplicateIds = findDuplicatePatternIds(parsedPatterns.map((p) => p.patternId));
@@ -407,7 +411,7 @@ function formatMergedPatternMarkdown(
     `- **Category**: \`${plan.category}\``,
     `- **Maturity**: \`${plan.maturityTag}\``,
     `- **Consensus**: \`${plan.consensusCount} repo(s)\``,
-    `- **Novelty Audit**: \`${plan.noveltyScore}/5\` (Transferability: \`${plan.transferabilityScore}/5\`)`,
+    `- **Synthesis Scores**: \`${plan.noveltyScore}/5\` (Transferability: \`${plan.transferabilityScore}/5\`)`,
     "",
     "## Problem",
     plan.problemStatement,
@@ -789,6 +793,7 @@ export async function mergeSkills(params: {
       title: p.title,
       category: p.category,
       maturityTag: p.maturityTag,
+      noveltyAuditStatus: p.noveltyAuditStatus,
       noveltyScore: p.noveltyScore,
       transferabilityScore: p.transferabilityScore,
       problemStatement: p.problemStatement,

@@ -19,11 +19,45 @@ export const NoveltyJudgeOutputSchema = z.object({
   reasoning: z.string().min(30).max(2000).describe("Concise 1-2 sentence justification under 500 characters."),
 });
 
+const EvaluatedAuditSchema = NoveltyJudgeOutputSchema.extend({ status: z.literal("evaluated").optional() });
+const UnevaluatedAuditSchema = z.object({
+  status: z.literal("skipped"),
+  reasoning: z.string().min(1),
+  noveltyScore: z.never().optional(),
+  transferabilityScore: z.never().optional(),
+  verdict: z.never().optional(),
+  antiTriggerQuality: z.never().optional(),
+});
+const PatternAuditSchema = z.union([UnevaluatedAuditSchema, EvaluatedAuditSchema]);
+
+export function skippedNoveltyAudit(reasoning = "The Novelty Gate was not run."): z.infer<typeof UnevaluatedAuditSchema> {
+  return { status: "skipped", reasoning };
+}
+
+export const UNEVALUATED_AUDIT_LINE = "- **Novelty Audit**: `not evaluated`";
+const AUDITED_SCORES = /^- +\*\*Novelty Audit\*\*:[ \t]+`([1-5])\/5`[ \t]+\(Transferability:[ \t]+`([1-5])\/5`\)[ \t]*$/m;
+
+export function hasLegacyNoveltySkipHeading(index: string): boolean {
+  const header = index.split(/^## /m, 1)[0] ?? "";
+  return /^# [^\n]* \(Unverified — Novelty Gate Skipped\)[ \t]*$/m.test(header);
+}
+
+export function readNoveltyScores(markdown: string): { noveltyScore: number; transferabilityScore: number } | undefined {
+  const header = markdown.split(/^## /m, 1)[0];
+  const scores = header?.match(AUDITED_SCORES);
+  return scores?.[1] && scores[2] ? { noveltyScore: Number(scores[1]), transferabilityScore: Number(scores[2]) } : undefined;
+}
+
+export function removeUnreliableLegacyScores(markdown: string): string {
+  const header = markdown.split(/^## /m, 1)[0] ?? "";
+  return header.replace(AUDITED_SCORES, UNEVALUATED_AUDIT_LINE) + markdown.slice(header.length);
+}
+
 export const VerifiedPatternSchema = z.object({
   pattern: CandidatePatternSchema,
   groundingVerified: z.boolean(),
   blindBaselineSummary: z.string(),
-  audit: NoveltyJudgeOutputSchema,
+  audit: PatternAuditSchema,
 });
 
 export type NoveltyJudgeOutput = z.infer<typeof NoveltyJudgeOutputSchema>;

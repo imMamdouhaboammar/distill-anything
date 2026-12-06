@@ -10,7 +10,7 @@ import { repositoryScope, repositorySourceKey } from "../../core/repo-identity";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { countTokens, formatNumberedLines, truncateToTokens } from "../../core/tokens";
 import { CandidatePatternSchema, EvidenceCitationSchema, type CandidatePattern } from "../../schemas/pattern";
-import type { VerifiedPattern } from "../../schemas/novelty";
+import { hasLegacyNoveltySkipHeading, readNoveltyScores, removeUnreliableLegacyScores, skippedNoveltyAudit, type VerifiedPattern } from "../../schemas/novelty";
 import type { RepoProfile } from "../../schemas/repo-profile";
 import { DistillReportSchema, type DistillReport, type DroppedPatternLog, type UpdateHistoryEntry } from "../../schemas/report";
 import { groundCandidatePatterns } from "../03-miner/grounder";
@@ -211,6 +211,7 @@ function loadPriorSkillMetadata(skillDir: string, report: DistillReport): {
   operatingConstraints: string[];
   rulesById: Map<string, string>;
   legacyRulesByTitle: Map<string, string>;
+  legacyNoveltySkipped: boolean;
 } {
   const indexPath = join(skillDir, "SKILL.md");
   const index = existsSync(indexPath) ? readFileSync(indexPath, "utf8") : "";
@@ -228,6 +229,7 @@ function loadPriorSkillMetadata(skillDir: string, report: DistillReport): {
     operatingConstraints: report.operatingConstraints ?? (context ? [context] : []),
     rulesById: new Map(report.transferableRules?.map(({ patternId, rule }) => [patternId, rule])),
     legacyRulesByTitle,
+    legacyNoveltySkipped: report.noveltyGateSkipped === undefined && hasLegacyNoveltySkipHeading(index),
   };
 }
 
@@ -249,9 +251,7 @@ function loadExistingPatterns(
     const maturityTag = maturityRaw === "experimental_technique" ? "experimental_technique" : "production_proven";
     const evidenceRaw = rawMarkdown.match(/^-\s+\*\*Evidence\*\*:\s+`([^`]+)`/m)?.[1];
     const evidenceStatus = evidenceRaw === "inferred_from_code" ? "inferred_from_code" : "seen_explicit";
-    const auditMatch = rawMarkdown.match(/^-\s+\*\*Novelty Audit\*\*:\s+`(\d+)\/5`\s+\(Transferability:\s+`(\d+)\/5`\)/m);
-    const noveltyScore = auditMatch?.[1] ? Number(auditMatch[1]) : 4;
-    const transferabilityScore = auditMatch?.[2] ? Number(auditMatch[2]) : 4;
+    const scores = prior?.legacyNoveltySkipped ? undefined : readNoveltyScores(rawMarkdown);
 
     const section = (h: string) => extractMarkdownSection(rawMarkdown, h);
     const unverifiedEvidence = section("Unverified Source Evidence");
@@ -304,13 +304,13 @@ function loadExistingPatterns(
       },
       groundingVerified: groundingMode !== "ungrounded_notes" && !unverifiedEvidence,
       blindBaselineSummary: "Preserved from prior distillation.",
-      audit: {
-        noveltyScore,
-        transferabilityScore,
+      audit: scores ? {
+        status: "evaluated",
+        ...scores,
         antiTriggerQuality: "adequate",
         verdict: "keep",
-        reasoning: "Previously verified pattern.",
-      },
+        reasoning: "Scores preserved from the existing audit.",
+      } : skippedNoveltyAudit("No reliable previous novelty score is available."),
     };
 
     records.push({
@@ -319,7 +319,7 @@ function loadExistingPatterns(
       title,
       maturityTag,
       citedFiles,
-      rawMarkdown,
+      rawMarkdown: prior?.legacyNoveltySkipped ? removeUnreliableLegacyScores(rawMarkdown) : rawMarkdown,
       verifiedPattern: vp,
     });
   }
@@ -495,13 +495,7 @@ export async function applyIncrementalDecisions(params: {
         pattern: p,
         groundingVerified: true,
         blindBaselineSummary: "Skipped via --skip-novelty",
-        audit: {
-          noveltyScore: 4,
-          transferabilityScore: 4,
-          antiTriggerQuality: "adequate",
-          verdict: "keep",
-          reasoning: "Novelty gate bypassed via --skip-novelty.",
-        },
+        audit: skippedNoveltyAudit(),
       }));
     } else if (grounded.groundedPatterns.length > 0) {
       const novelty = await runNoveltyGate({
@@ -537,11 +531,12 @@ export async function applyIncrementalDecisions(params: {
     analyzedAt: new Date().toISOString(),
   };
 
+  const noveltyGateSkipped = finalPatterns.some(({ vp }) => vp.audit.status === "skipped");
   const { markdown: skillMd, tokenCount: skillIndexTokens } = renderSkillIndex({
     profile: updatedProfile,
     operatingConstraints: prior.operatingConstraints,
     patterns: finalPatterns.map((f) => f.vp),
-    unverified: params.skipNovelty,
+    unverified: noveltyGateSkipped,
     groundingMode: params.report.groundingMode ?? "verified_disk",
   });
 
@@ -565,6 +560,7 @@ export async function applyIncrementalDecisions(params: {
     operatingConstraints: prior.operatingConstraints,
     transferableRules: finalPatterns.map(({ vp }) => ({ patternId: vp.pattern.id, rule: vp.pattern.transferableRule })),
     patternsKept: finalPatterns.length,
+    noveltyGateSkipped,
     costs: [...params.report.costs, ...params.budget.getEntries()],
     totalCostUsd: Number((params.report.totalCostUsd + params.budget.getTotalCostUsd()).toFixed(6)),
     skillIndexTokens,

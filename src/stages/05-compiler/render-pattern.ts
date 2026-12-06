@@ -1,5 +1,5 @@
 import { extname } from "node:path";
-import type { VerifiedPattern } from "../../schemas/novelty";
+import { UNEVALUATED_AUDIT_LINE, type VerifiedPattern } from "../../schemas/novelty";
 import { fenceForSnippet } from "../../core/fences";
 import { countTokens } from "../../core/tokens";
 
@@ -48,7 +48,8 @@ function formatPatternMarkdown(
     `- **Category**: \`${pattern.category}\``,
     `- **Maturity**: \`${pattern.maturityTag}\``,
     `- **Evidence**: \`${pattern.evidenceStatus}\``,
-    `- **Novelty Audit**: \`${audit.noveltyScore}/5\` (Transferability: \`${audit.transferabilityScore}/5\`)`,
+    audit.status === "skipped" ? UNEVALUATED_AUDIT_LINE :
+      `- **Novelty Audit**: \`${audit.noveltyScore}/5\` (Transferability: \`${audit.transferabilityScore}/5\`)`,
     ...(audit.noveltyScore === 3
       ? ["- **Note**: Partial Baseline Overlap (3/5) — retained under min-novelty=3; verify value against your target model"]
       : []),
