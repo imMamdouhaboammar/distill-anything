@@ -109,6 +109,39 @@ export function toKebabSlug(raw: string): string {
   return cleaned || "distilled-repo";
 }
 
+const DOCUMENTATION_EXTS = new Set([
+  ".md",
+  ".markdown",
+  ".mdx",
+  ".rst",
+  ".txt",
+  ".adoc",
+  ".asciidoc",
+  ".org",
+  ".tex",
+]);
+
+const DOCUMENTATION_BASENAMES = new Set([
+  "readme",
+  "license",
+  "licence",
+  "changelog",
+  "contributing",
+  "authors",
+  "notice",
+  "copying",
+  "code_of_conduct",
+]);
+
+/** True for prose/documentation files (README, LICENSE, guides) that cannot serve as implementation evidence. */
+export function isDocumentationFilePath(relPath: string): boolean {
+  const base = basename(relPath.toLowerCase());
+  const dot = base.lastIndexOf(".");
+  const ext = dot > 0 ? base.slice(dot) : "";
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  return DOCUMENTATION_EXTS.has(ext) || DOCUMENTATION_BASENAMES.has(stem);
+}
+
 export function isTestFilePath(relPath: string): boolean {
   const lower = relPath.toLowerCase();
   const base = basename(lower);
