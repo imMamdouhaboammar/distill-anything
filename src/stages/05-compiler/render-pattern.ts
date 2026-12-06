@@ -122,5 +122,5 @@ export function renderPatternFile(
     }
   }
 
-  return { markdown, tokenCount: tokens };
+  throw new Error(`Pattern "${vp.pattern.id}" exceeds the ${PATTERN_HARD_CAP}-token cap (${tokens} tokens) without shortening its conditions.`);
 }
