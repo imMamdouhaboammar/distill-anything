@@ -65,6 +65,8 @@ export async function minePatterns(params: {
   let feedback: string | undefined;
   let lastDropped: DroppedPatternLog[] = [];
   let totalExtracted = 0;
+  let totalGroundingFailures = 0;
+  const allDropped: DroppedPatternLog[] = [];
 
   for (let attempt = 0; attempt < 2; attempt++) {
     const userPrompt = buildMinerUserPrompt(params.bundle, feedback);
@@ -86,6 +88,8 @@ export async function minePatterns(params: {
       requireSourceCitation: hasSourceFiles,
     });
     lastDropped = grounded.dropped;
+    totalGroundingFailures += grounded.groundingFailures;
+    allDropped.push(...grounded.dropped);
 
     if (grounded.failureRate <= 0.5 && grounded.groundedPatterns.length > 0) {
       return {
@@ -93,8 +97,8 @@ export async function minePatterns(params: {
         operatingConstraints: object.operatingConstraints,
         groundedPatterns: grounded.groundedPatterns,
         totalCandidatesExtracted: totalExtracted,
-        groundingFailures: grounded.groundingFailures,
-        droppedByGrounder: grounded.dropped,
+        groundingFailures: totalGroundingFailures,
+        droppedByGrounder: allDropped,
       };
     }
 
