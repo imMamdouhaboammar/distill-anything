@@ -188,7 +188,7 @@ export interface ExistingPatternRecord {
   verifiedPattern: VerifiedPattern;
 }
 
-function loadExistingPatterns(patternsDir: string): ExistingPatternRecord[] {
+function loadExistingPatterns(patternsDir: string, groundingMode: DistillReport["groundingMode"]): ExistingPatternRecord[] {
   if (!existsSync(patternsDir)) return [];
   const files = readdirSync(patternsDir).filter((f) => f.endsWith(".md")).sort();
   const records: ExistingPatternRecord[] = [];
@@ -208,7 +208,7 @@ function loadExistingPatterns(patternsDir: string): ExistingPatternRecord[] {
 
     const citedFiles: string[] = [];
     const citations: CandidatePattern["citations"] = [];
-    const citRe = /\*\*`([^`]+)`\s+\(Lines\s+(\d+)[–-](\d+)\)\*\*(?:\s+·\s+Commit\s+`([^`]+)`)?[^\n]*\n```[^\n]*\n([\s\S]*?)\n```/g;
+    const citRe = /\*\*`([^`]+)`\s+\(Lines\s+(\d+)[–-](\d+)\)\*\*(?:\s+·\s+Commit\s+`([^`]+)`)?[^\n]*\n(`{3,})([^\n]*)\n([\s\S]*?)\n\5[ \t]*(?=\n|$)/g;
     for (const m of rawMarkdown.matchAll(citRe)) {
       const fp = m[1]?.trim();
       if (!fp) continue;
@@ -217,7 +217,7 @@ function loadExistingPatterns(patternsDir: string): ExistingPatternRecord[] {
         filePath: fp,
         startLine: Number(m[2]) || 1,
         endLine: Number(m[3]) || 1,
-        verbatimSnippet: m[5] ?? "code",
+        verbatimSnippet: m[7] ?? "code",
       };
       const sha = m[4]?.trim();
       if (sha) cit.commitSha = sha;
@@ -246,8 +246,8 @@ function loadExistingPatterns(patternsDir: string): ExistingPatternRecord[] {
         antiTriggers: bullets(section("Anti-Triggers (Do NOT Apply When)")).length > 0 ? bullets(section("Anti-Triggers (Do NOT Apply When)")) : ["Trivial scripts."],
         citations: citations.length > 0 ? citations : [{ filePath: "src/index.ts", startLine: 1, endLine: 1, verbatimSnippet: "placeholder" }],
       },
-      groundingVerified: true,
-      blindBaselineSummary: "Preserved from prior verified distillation.",
+      groundingVerified: groundingMode !== "ungrounded_notes" && !section("Unverified Source Evidence"),
+      blindBaselineSummary: "Preserved from prior distillation.",
       audit: {
         noveltyScore,
         transferabilityScore,
@@ -335,7 +335,7 @@ export async function applyIncrementalDecisions(params: {
 }> {
   const patternsDir = join(params.outSkillDir, "references", "patterns");
 
-  const existing = loadExistingPatterns(patternsDir);
+  const existing = loadExistingPatterns(patternsDir, params.report.groundingMode);
   validateIncrementalDecisions(params.decisions, existing);
   mkdirSync(patternsDir, { recursive: true });
 
@@ -407,6 +407,7 @@ export async function applyIncrementalDecisions(params: {
         codexPath: params.codexPath,
         budget: params.budget,
         minNovelty: params.minNovelty,
+        groundingVerified: true,
       });
       verifiedAdditions = novelty.kept;
     }
@@ -556,7 +557,7 @@ export async function runIncrementalUpdate(params: {
     return { status: "docs_only", fromSha, toSha, report: updatedReport };
   }
 
-  const existingPatterns = loadExistingPatterns(join(outSkillDir, "references", "patterns"));
+  const existingPatterns = loadExistingPatterns(join(outSkillDir, "references", "patterns"), priorReport.groundingMode);
   const compactExisting = existingPatterns.map((p) => ({
     patternId: p.patternId,
     title: p.title,

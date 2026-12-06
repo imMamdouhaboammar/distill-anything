@@ -3,6 +3,7 @@ import { BudgetLedger } from "../../src/core/budget";
 import type { NoveltyJudgeOutput } from "../../src/schemas/novelty";
 import type { CandidatePattern } from "../../src/schemas/pattern";
 import type { StageCost } from "../../src/schemas/report";
+import { renderPatternFile } from "../../src/stages/05-compiler/render-pattern";
 import { runNoveltyGate } from "../../src/stages/04-novelty/judge";
 
 // Mocked judge: runNoveltyGate must render the configured threshold into the
@@ -63,13 +64,14 @@ function audit(overrides: Partial<NoveltyJudgeOutput>): NoveltyJudgeOutput {
   };
 }
 
-async function runGate(minNovelty: number) {
+async function runGate(minNovelty: number, groundingVerified = true) {
   return runNoveltyGate({
     patterns: [pattern],
     primaryLanguage: "typescript",
     judgeModelId: "test-model",
     budget: new BudgetLedger(2.0),
     minNovelty,
+    groundingVerified,
   }, evaluate);
 }
 
@@ -111,3 +113,14 @@ describe("Novelty gate threshold alignment (issue #48)", () => {
     expect(kept[0]!.audit.verdict).toBe("keep");
   });
 });
+
+for (const verified of [true, false]) {
+  it(`preserves grounding verified=${verified} after scoring and rendering`, async () => {
+    judgeAudit = audit({ noveltyScore: 5, antiTriggerQuality: "strict" });
+    const { kept } = await runGate(4, verified);
+    expect(kept[0]?.groundingVerified).toBe(verified);
+    const { markdown } = renderPatternFile(kept[0]!, "typescript");
+    expect(markdown).toContain(verified ? "## Verified Source Evidence" : "## Unverified Source Evidence");
+    expect(markdown).not.toContain(verified ? "## Unverified Source Evidence" : "## Verified Source Evidence");
+  });
+}
