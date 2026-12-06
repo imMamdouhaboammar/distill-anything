@@ -89,3 +89,46 @@ describe("Skill Compiler hard token caps", () => {
     expect(markdown).toContain("## Verified Source Evidence");
   });
 });
+
+describe("Skill Compiler decision table title escaping", () => {
+  function patternWithTitle(title: string): VerifiedPattern {
+    const vp = makeVerifiedPattern(1);
+    return { ...vp, pattern: { ...vp.pattern, title } };
+  }
+
+  function decisionTableRow(markdown: string): string {
+    const row = markdown.split("\n").find((line) => line.includes("references/patterns/01-"));
+    if (!row) throw new Error("decision table row not found");
+    return row;
+  }
+
+  function cellCount(row: string): number {
+    // A well-formed 5-column row "| a | b | c | d | e |" splits into 7 parts.
+    return row.split("|").length - 2;
+  }
+
+  function renderWithTitle(title: string): string {
+    return renderSkillIndex({
+      profile: mockProfile,
+      operatingConstraints: ["Sub-millisecond p99 latency under 10k concurrent streams"],
+      patterns: [patternWithTitle(title)],
+    }).markdown;
+  }
+
+  it("keeps exactly five cells when the title contains a pipe", () => {
+    const row = decisionTableRow(renderWithTitle("Cache A | B Strategy"));
+    expect(cellCount(row)).toBe(5);
+  });
+
+  it("keeps the row intact when the title contains a newline", () => {
+    const row = decisionTableRow(renderWithTitle("Cache A\nB Strategy"));
+    expect(cellCount(row)).toBe(5);
+    expect(row).toContain("Cache A B Strategy");
+  });
+
+  it("renders a normal title unchanged", () => {
+    const row = decisionTableRow(renderWithTitle("Plain Cache Strategy"));
+    expect(row).toContain("| Plain Cache Strategy |");
+    expect(cellCount(row)).toBe(5);
+  });
+});
