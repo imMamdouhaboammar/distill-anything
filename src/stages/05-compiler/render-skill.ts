@@ -6,6 +6,11 @@ import { countTokens } from "../../core/tokens";
 
 const SKILL_INDEX_HARD_CAP = 1200;
 
+// JSON string syntax is a subset of YAML double-quoted scalar style, so this emits a scalar any YAML parser reads back verbatim.
+function yamlScalar(value: string): string {
+  return JSON.stringify(value);
+}
+
 function limitWords(text: string, maxWords: number): string {
   const words = text.replace(/\|/g, "/").replace(/\s+/g, " ").trim().split(" ");
   if (words.length <= maxWords) return words.join(" ");
@@ -42,8 +47,8 @@ function buildSkillMarkdown(params: {
 
   const lines: string[] = [
     "---",
-    `name: ${profile.skillSlug}`,
-    `description: Engineering playbook distilled from ${profile.repoName} (${profile.primaryLanguage}, ${profile.maturity.classification}). Use when designing or reviewing ${topCategories || "systems"} where ${constraintsSummary}.`,
+    `name: ${yamlScalar(profile.skillSlug)}`,
+    `description: ${yamlScalar(`Engineering playbook distilled from ${profile.repoName} (${profile.primaryLanguage}, ${profile.maturity.classification}). Use when designing or reviewing ${topCategories || "systems"} where ${constraintsSummary}.`)}`,
     "---",
     "",
     `# ${profile.repoName} Engineering Playbook${unverified ? " (Unverified — Novelty Gate Skipped)" : ""}`,
