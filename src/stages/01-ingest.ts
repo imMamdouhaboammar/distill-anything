@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
 import fg from "fast-glob";
 import ignore from "ignore";
+import { isRemoteSource, repositorySourceKey } from "../core/repo-identity";
 import type { MaturityClassification, RepoProfile } from "../schemas/repo-profile";
 
 export interface DiscoveredFile {
@@ -95,10 +96,6 @@ const EXT_TO_LANG: Record<string, string> = {
   ".cuh": "cuda",
   ".md": "markdown",
 };
-
-export function isRemoteSource(source: string): boolean {
-  return /^(https?:\/\/|git@|ssh:\/\/)/.test(source);
-}
 
 export function toKebabSlug(raw: string): string {
   const cleaned = raw
@@ -417,8 +414,10 @@ export async function ingestRepository(options: {
       : basename(repoRoot);
     const skillSlug = options.nameOverride ?? toKebabSlug(derivedName);
 
+    const sourceKey = repositorySourceKey(options.source, repoRoot);
     const profile: RepoProfile = {
       source: options.source,
+      ...(sourceKey ? { sourceKey } : {}),
       repoName: derivedName,
       skillSlug,
       commitSha,

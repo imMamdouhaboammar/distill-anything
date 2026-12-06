@@ -15,6 +15,7 @@ export const LanguageStatSchema = z.object({
 
 export const RepoProfileSchema = z.object({
   source: z.string(),
+  sourceKey: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   repoName: z.string(),
   skillSlug: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   commitSha: z.string().nullable(),

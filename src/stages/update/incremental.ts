@@ -1,10 +1,11 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { basename, extname, join, resolve } from "node:path";
+import { basename, extname, join, relative, resolve } from "node:path";
 import { z } from "zod";
 import type { BudgetLedger } from "../../core/budget";
 import type { ReasoningEffort } from "../../core/config";
 import { callStructuredLlm } from "../../core/llm";
 import { extractMarkdownSection } from "../../core/markdown";
+import { repositoryScope, repositorySourceKey } from "../../core/repo-identity";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { countTokens, formatNumberedLines, truncateToTokens } from "../../core/tokens";
 import { CandidatePatternSchema, EvidenceCitationSchema, type CandidatePattern } from "../../schemas/pattern";
@@ -565,7 +566,7 @@ export async function applyIncrementalDecisions(params: {
 }
 
 export type IncrementalRunOutcome =
-  | { status: "fallback_to_full"; reason: string }
+  | { status: "fallback_to_full" | "baseline_mismatch"; reason: string }
   | { status: "up_to_date"; headSha: string }
   | { status: "docs_only"; fromSha: string; toSha: string; report: DistillReport }
   | { status: "updated"; fromSha: string; toSha: string; promoted: number; added: number; deprecated: number; report: DistillReport };
@@ -576,6 +577,7 @@ export async function runIncrementalUpdate(params: {
   outDir: string;
   skillSlug: string;
   headSha: string | null;
+  source: string;
   modelId: string;
   judgeModelId: string;
   reasoningEffort?: ReasoningEffort | undefined;
@@ -609,6 +611,16 @@ export async function runIncrementalUpdate(params: {
   }
 
   const priorReport = parsed.data;
+  const currentKey = repositorySourceKey(params.source, params.repoRoot);
+  const priorKey = priorReport.profile.sourceKey ?? repositorySourceKey(priorReport.profile.source);
+  const currentScope = repositoryScope(relative(params.repoRoot, params.analysisRoot));
+  const priorScope = repositoryScope(priorReport.profile.subpath);
+  if (!priorKey || !currentKey || priorKey !== currentKey || !currentScope || priorScope !== currentScope) {
+    return {
+      status: "baseline_mismatch",
+      reason: "The existing skill belongs to a different or unconfirmed source or subpath. No files changed. Use a different --name or output directory for a full run.",
+    };
+  }
   const fromSha = priorReport.profile.commitSha!;
   const toSha = params.headSha;
   if (!toSha) {
@@ -641,6 +653,7 @@ export async function runIncrementalUpdate(params: {
       profile: {
         ...priorReport.profile,
         commitSha: toSha,
+        sourceKey: currentKey,
         analyzedAt: new Date().toISOString(),
       },
       updateHistory: [...(priorReport.updateHistory ?? []), historyEntry],
@@ -681,7 +694,7 @@ export async function runIncrementalUpdate(params: {
 
   const applied = await applyIncrementalDecisions({
     outSkillDir,
-    report: priorReport,
+    report: { ...priorReport, profile: { ...priorReport.profile, sourceKey: currentKey } },
     fromSha,
     toSha,
     analysisRoot: params.analysisRoot,

@@ -127,6 +127,7 @@ Dumping an entire repository into an AI coding agent wastes tokens and invites c
   ```bash
   distill-anything ./my-project --update
   ```
+  An update must match the source and subpath of the existing skill. If a legacy report stored only a relative path and cannot be matched, run a full distillation into a different output directory or use a new `--name` to keep the old skill untouched.
 
 ---
 

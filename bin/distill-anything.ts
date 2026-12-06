@@ -576,6 +576,7 @@ async function runRepoIncrementalUpdate(
     outDir: options.out,
     skillSlug: ingest.profile.skillSlug,
     headSha: ingest.profile.commitSha,
+    source: ingest.profile.source,
     modelId: exec.effectiveModel,
     judgeModelId: exec.effectiveJudgeModel,
     reasoningEffort: exec.effectiveReasoning,
@@ -614,6 +615,10 @@ async function runRepoIncrementalUpdate(
       reporter,
     });
     return 0;
+  }
+  if (inc.status === "baseline_mismatch") {
+    reporter.error(inc.reason);
+    return 2;
   }
   reporter.warn(`${inc.reason}; falling back to full distillation run.`);
   return null;
