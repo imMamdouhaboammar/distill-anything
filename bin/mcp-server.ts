@@ -24,6 +24,16 @@ function writeError(id: string | number | null | undefined, code: number, messag
   process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, error: { code, message } })}\n`);
 }
 
+// Best-effort id recovery for Invalid Request errors: echo the id when the
+// parsed value carries a spec-valid one, otherwise fall back to null.
+function extractRequestId(parsed: unknown): string | number | null {
+  if (typeof parsed === "object" && parsed !== null && "id" in parsed) {
+    const id = (parsed as { id: unknown }).id;
+    if (typeof id === "string" || typeof id === "number" || id === null) return id;
+  }
+  return null;
+}
+
 async function main(): Promise<void> {
   const verifyIdx = process.argv.indexOf("--verify");
   if (verifyIdx !== -1) {
@@ -44,13 +54,20 @@ async function main(): Promise<void> {
     const trimmed = line.trim();
     if (!trimmed) continue;
 
-    let req: JsonRpcRequest;
+    let parsed: unknown;
     try {
-      req = JsonRpcRequestSchema.parse(JSON.parse(trimmed));
+      parsed = JSON.parse(trimmed);
     } catch {
       writeError(null, -32700, "Parse error");
       continue;
     }
+
+    const result = JsonRpcRequestSchema.safeParse(parsed);
+    if (!result.success) {
+      writeError(extractRequestId(parsed), -32600, "Invalid Request");
+      continue;
+    }
+    const req: JsonRpcRequest = result.data;
 
     switch (req.method) {
       case "initialize":
