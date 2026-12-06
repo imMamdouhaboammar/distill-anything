@@ -233,6 +233,12 @@ function handlePublishMode(
   reporter: Reporter,
 ): number {
   const savedConfig = tryLoadConfig();
+  if (options.setDefault && !savedConfig) {
+    reporter.error(
+      "--set-default requires an existing configuration, but none was found. Run `distill-anything config` first, then re-run publish with --set-default.",
+    );
+    return 1;
+  }
   const targetRepo =
     options.repo ?? process.env.DISTILL_PUBLISH_REPO?.trim() ?? savedConfig?.publishRepo ?? DEFAULT_AWESOME_REPO;
   const targetBranch =
