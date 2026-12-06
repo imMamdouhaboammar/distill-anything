@@ -1,8 +1,9 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
-import { DistillReportSchema, type DistillReport } from "../../schemas/report";
+import type { DistillReport } from "../../schemas/report";
+import { inspectSkillDirectory } from "../../mcp/verify";
 import type { DistillConfig } from "../../core/config";
 
 export const DEFAULT_AWESOME_REPO = "imMamdouhaboammar/awesome-distilled-skills";
@@ -135,33 +136,23 @@ function ensureWorkTree(repoUrl: string, branch: string, workDir: string): void 
   }
 }
 
-export function validateSkillDirForPublish(skillDir: string): {
-  absDir: string;
-  report: DistillReport;
-} {
-  const absDir = resolve(skillDir);
-  const skillMdPath = join(absDir, "SKILL.md");
-  const reportPath = join(absDir, "distill-report.json");
-
-  if (!existsSync(skillMdPath)) {
-    throw new PublishError(`Missing SKILL.md in ${absDir}`);
+function inspectPublishArtifact(skillDir: string) {
+  const inspected = inspectSkillDirectory(skillDir);
+  const { report, result } = inspected;
+  if (!report || !result.ok) {
+    throw new PublishError(`Skill artifact failed validation: ${result.errors.join("; ")}`);
   }
-  if (!existsSync(reportPath)) {
-    throw new PublishError(`Missing distill-report.json in ${absDir}`);
+  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(report.profile.skillSlug)) {
+    throw new PublishError("Invalid skill slug; refusing to publish.");
   }
-
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(readFileSync(reportPath, "utf8"));
-  } catch (err) {
-    throw new PublishError(`Invalid distill-report.json in ${absDir}: ${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  const report = DistillReportSchema.parse(parsed);
   if (report.patternsKept === 0) {
     throw new PublishError(`Skill "${report.profile.skillSlug}" has 0 kept patterns; refusing to publish.`);
   }
+  return { absDir: result.skillDir, report, files: inspected.files };
+}
 
+export function validateSkillDirForPublish(skillDir: string): { absDir: string; report: DistillReport } {
+  const { absDir, report } = inspectPublishArtifact(skillDir);
   return { absDir, report };
 }
 
@@ -173,7 +164,7 @@ export function publishSkillToAwesomeRepo(params: {
 }): PublishResult {
   const branch = params.branch?.trim() || "main";
   const repoUrl = resolvePublishRepoUrl(params.repo);
-  const { absDir, report } = validateSkillDirForPublish(params.skillDir);
+  const { files, report } = inspectPublishArtifact(params.skillDir);
   const skillSlug = report.profile.skillSlug;
 
   const safeKey = params.repo.replace(/[^A-Za-z0-9_.-]+/g, "_");
@@ -184,8 +175,11 @@ export function publishSkillToAwesomeRepo(params: {
 
   const destSkillDir = join(workDir, "skills", skillSlug);
   rmSync(destSkillDir, { recursive: true, force: true });
-  mkdirSync(join(workDir, "skills"), { recursive: true });
-  cpSync(absDir, destSkillDir, { recursive: true });
+  for (const { relativePath, content } of files) {
+    const dest = join(destSkillDir, relativePath);
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, content);
+  }
 
   const indexScript = join(workDir, "scripts", "build-index.ts");
   if (existsSync(indexScript)) {

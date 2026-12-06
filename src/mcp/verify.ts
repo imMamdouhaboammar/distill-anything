@@ -1,4 +1,4 @@
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { lstatSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { countTokens } from "../core/tokens";
 import { DistillReportSchema, type DistillReport } from "../schemas/report";
@@ -50,119 +50,178 @@ function extractCitedPaths(markdown: string): string[] {
   return Array.from(paths);
 }
 
-/** Deterministically verifies a compiled skill directory against token caps, report schema, and optional disk citations. */
-export function verifySkillDirectory(skillDir: string, repoPath?: string): SkillVerifyResult {
+interface ArtifactFile { relativePath: string; content: string }
+
+function indexedPatternNames(index: string): Set<string> {
+  const names = new Set<string>();
+  let fence: string | undefined;
+  for (const line of index.split(/\r?\n/)) {
+    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fence) {
+      if (marker?.[1] && marker[1][0] === fence[0] && marker[1].length >= fence.length && !marker[2]?.trim()) {
+        fence = undefined;
+      }
+      continue;
+    }
+    if (marker?.[1]) {
+      fence = marker[1];
+      continue;
+    }
+    if (!line.startsWith("|")) continue;
+    const found = /\[[^\]\n]+\]\(references\/patterns\/([a-zA-Z0-9][a-zA-Z0-9._-]*\.md)\)[ \t]*\|[ \t]*$/.exec(line);
+    if (found?.[1]) names.add(found[1]);
+  }
+  return names;
+}
+
+/** Inspect regular, local artifact files once; the publisher receives exactly the checked text. */
+export function inspectSkillDirectory(skillDir: string, repoPath?: string): {
+  result: SkillVerifyResult;
+  report: DistillReport | undefined;
+  files: ArtifactFile[];
+} {
   const absDir = resolve(skillDir);
   const errors: string[] = [];
   const reportErrors: string[] = [];
+  const files: ArtifactFile[] = [];
 
-  const skillMdPath = join(absDir, "SKILL.md");
-  const skillIndexExists = existsSync(skillMdPath);
+  function readRegular(relativePath: string): string {
+    const full = join(absDir, relativePath);
+    const entry = lstatSync(full, { throwIfNoEntry: false });
+    if (!entry) throw new Error(`Missing ${relativePath}`);
+    if (!entry.isFile()) throw new Error(`${relativePath} must be a regular file`);
+    const content = readFileSync(full, "utf8");
+    files.push({ relativePath, content });
+    return content;
+  }
+
+  let index: string | undefined;
   let skillIndexTokens = 0;
   let skillIndexWithinCap = false;
-
-  if (!skillIndexExists) {
-    errors.push(`Missing SKILL.md in ${absDir}`);
-  } else {
-    skillIndexTokens = countTokens(readFileSync(skillMdPath, "utf8"));
+  try {
+    index = readRegular("SKILL.md");
+    skillIndexTokens = countTokens(index);
     skillIndexWithinCap = skillIndexTokens <= SKILL_INDEX_MAX_TOKENS;
-    if (!skillIndexWithinCap) {
-      errors.push(`SKILL.md exceeds ${SKILL_INDEX_MAX_TOKENS} token cap (${skillIndexTokens} tokens)`);
-    }
+    if (!skillIndexWithinCap) errors.push(`SKILL.md exceeds ${SKILL_INDEX_MAX_TOKENS} token cap (${skillIndexTokens} tokens)`);
+  } catch (error) {
+    errors.push(error instanceof Error ? error.message : String(error));
   }
 
-  let reportValid = false;
-  let parsedReport: DistillReport | undefined;
-  const reportPath = join(absDir, "distill-report.json");
-  if (!existsSync(reportPath)) {
-    reportErrors.push("Missing distill-report.json");
-  } else {
-    try {
-      const raw: unknown = JSON.parse(readFileSync(reportPath, "utf8"));
-      const parsed = DistillReportSchema.safeParse(raw);
-      if (parsed.success) {
-        reportValid = true;
-        parsedReport = parsed.data;
-      } else {
-        for (const issue of parsed.error.issues) {
-          reportErrors.push(`${issue.path.join(".")}: ${issue.message}`);
-        }
-      }
-    } catch (err) {
-      reportErrors.push(err instanceof Error ? err.message : String(err));
-    }
+  let report: DistillReport | undefined;
+  try {
+    const parsed = DistillReportSchema.safeParse(JSON.parse(readRegular("distill-report.json")));
+    if (parsed.success) report = parsed.data;
+    else reportErrors.push(...parsed.error.issues.map((issue) => `${issue.path.join(".")}: ${issue.message}`));
+  } catch (error) {
+    reportErrors.push(error instanceof Error ? error.message : String(error));
   }
-  if (!reportValid) {
-    errors.push(...reportErrors.map((e) => `distill-report.json: ${e}`));
-  }
+  errors.push(...reportErrors.map((error) => `distill-report.json: ${error}`));
 
-  const patternsDir = join(absDir, "references", "patterns");
   const patterns: PatternVerifyResult[] = [];
-  const resolvedRepo = repoPath ? resolve(repoPath) : undefined;
-  const normalizedRepo = resolvedRepo
-    ? (resolvedRepo.endsWith(sep) ? resolvedRepo : `${resolvedRepo}${sep}`)
-    : undefined;
+  const referencesDir = join(absDir, "references");
+  const patternsDir = join(referencesDir, "patterns");
+  let hasPatternsDir = false;
+  let names: string[] = [];
+  try {
+    const references = lstatSync(referencesDir, { throwIfNoEntry: false });
+    if (references && !references.isDirectory()) throw new Error("references must be a directory");
+    const directory = lstatSync(patternsDir, { throwIfNoEntry: false });
+    if (directory && !directory.isDirectory()) throw new Error("references/patterns must be a directory");
+    if (directory) {
+      hasPatternsDir = true;
+      names = readdirSync(patternsDir).filter((name) => name.endsWith(".md")).sort();
+    }
+  } catch (error) {
+    errors.push(error instanceof Error ? error.message : String(error));
+  }
 
-  if (existsSync(patternsDir)) {
-    const entries = readdirSync(patternsDir)
-      .filter((f) => f.endsWith(".md"))
-      .sort();
-
-    for (const entry of entries) {
-      const fullPath = join(patternsDir, entry);
-      const content = readFileSync(fullPath, "utf8");
-      const tokens = countTokens(content);
-      const withinCap = tokens <= PATTERN_FILE_MAX_TOKENS;
-      if (!withinCap) {
-        errors.push(`references/patterns/${entry} exceeds ${PATTERN_FILE_MAX_TOKENS} token cap (${tokens} tokens)`);
-      }
-
-      const missingCitedPaths: string[] = [];
-      const traversalPaths: string[] = [];
-      if (resolvedRepo && normalizedRepo) {
-        for (const cited of extractCitedPaths(content)) {
+  let resolvedRepo: string | undefined;
+  if (repoPath) {
+    try {
+      resolvedRepo = realpathSync(repoPath);
+      if (!statSync(resolvedRepo).isDirectory()) throw new Error("Expected a directory");
+    } catch {
+      resolvedRepo = undefined;
+      errors.push("Citation repository is not an accessible directory");
+    }
+  }
+  const normalizedRepo = resolvedRepo ? (resolvedRepo.endsWith(sep) ? resolvedRepo : `${resolvedRepo}${sep}`) : undefined;
+  for (const entry of names) {
+    let content: string;
+    try {
+      content = readRegular(`references/patterns/${entry}`);
+    } catch (error) {
+      errors.push(error instanceof Error ? error.message : String(error));
+      continue;
+    }
+    const tokens = countTokens(content);
+    const withinCap = tokens <= PATTERN_FILE_MAX_TOKENS;
+    if (!withinCap) errors.push(`references/patterns/${entry} exceeds ${PATTERN_FILE_MAX_TOKENS} token cap (${tokens} tokens)`);
+    const traversalPaths: string[] = [];
+    const missingCitedPaths: string[] = [];
+    if (resolvedRepo && normalizedRepo) {
+      for (const cited of extractCitedPaths(content)) {
+        try {
           const target = resolve(resolvedRepo, cited);
-          if (target !== resolvedRepo && !target.startsWith(normalizedRepo)) {
+          const physical: string | null = target.startsWith(normalizedRepo) ? realpathSync(target) : null;
+          if (!physical?.startsWith(normalizedRepo)) {
             traversalPaths.push(cited);
             errors.push(`Path traversal in ${entry}: ${cited}`);
-          } else if (!existsSync(target)) {
-            missingCitedPaths.push(cited);
-            errors.push(`Missing cited file in ${entry}: ${cited}`);
-          }
+          } else if (!statSync(physical).isFile()) throw new Error("Expected a regular source file");
+        } catch {
+          missingCitedPaths.push(cited);
+          errors.push(`Missing cited file in ${entry}: ${cited}`);
         }
       }
-
-      patterns.push({
-        file: entry,
-        tokens,
-        withinCap,
-        missingCitedPaths,
-        traversalPaths,
-      });
     }
+    patterns.push({ file: entry, tokens, withinCap, missingCitedPaths, traversalPaths });
+  }
+
+  const indexed = indexedPatternNames(index ?? "");
+  const onDisk = new Set(patterns.map((pattern) => pattern.file));
+  if (!hasPatternsDir && ((report?.patternsKept ?? 0) > 0 || indexed.size > 0)) {
+    errors.push("Missing references/patterns directory for a skill with kept patterns");
+  }
+  for (const name of indexed) {
+    if (!onDisk.has(name)) errors.push(`SKILL.md references missing pattern file: references/patterns/${name}`);
+  }
+  for (const name of onDisk) {
+    if (!indexed.has(name)) errors.push(`Unindexed pattern: references/patterns/${name}`);
+  }
+  if (report && (report.patternsKept !== onDisk.size || report.patternsKept !== indexed.size)) {
+    errors.push(`patternsKept=${report.patternsKept}, but found ${onDisk.size} pattern files and ${indexed.size} index links`);
   }
 
   return {
-    ok: errors.length === 0,
-    skillDir: absDir,
-    skillIndexExists,
-    skillIndexTokens,
-    skillIndexWithinCap,
-    reportValid,
-    reportErrors,
-    ...(parsedReport
-      ? {
-          reportSummary: {
-            skillSlug: parsedReport.profile.skillSlug,
-            groundingMode: parsedReport.groundingMode ?? "verified_disk",
-            patternsKept: parsedReport.patternsKept,
-            patternsDropped: parsedReport.patternsDropped.length,
-            groundingFailures: parsedReport.groundingFailures,
-            totalCostUsd: parsedReport.totalCostUsd,
-          },
-        }
-      : {}),
-    patterns,
-    errors,
+    report,
+    files,
+    result: {
+      ok: errors.length === 0,
+      skillDir: absDir,
+      skillIndexExists: index !== undefined,
+      skillIndexTokens,
+      skillIndexWithinCap,
+      reportValid: report !== undefined,
+      reportErrors,
+      ...(report
+        ? {
+            reportSummary: {
+              skillSlug: report.profile.skillSlug,
+              groundingMode: report.groundingMode ?? "verified_disk",
+              patternsKept: report.patternsKept,
+              patternsDropped: report.patternsDropped.length,
+              groundingFailures: report.groundingFailures,
+              totalCostUsd: report.totalCostUsd,
+            },
+          }
+        : {}),
+      patterns,
+      errors,
+    },
   };
+}
+
+/** Deterministically verifies a compiled skill against its report, index, and optional source citations. */
+export function verifySkillDirectory(skillDir: string, repoPath?: string): SkillVerifyResult {
+  return inspectSkillDirectory(skillDir, repoPath).result;
 }
