@@ -61,6 +61,14 @@ function loadSkillContext(skillDir: string): string {
   return `${skillMd}\n\n${patternFiles}`;
 }
 
+interface EvalLlm {
+  text: typeof callTextLlm;
+  judge: (params: Parameters<typeof callStructuredLlm<typeof EvalJudgeSchema>>[0]) =>
+    ReturnType<typeof callStructuredLlm<typeof EvalJudgeSchema>>;
+}
+
+const defaultEvalLlm: EvalLlm = { text: callTextLlm, judge: callStructuredLlm };
+
 /** Runs Control (A) vs Treatment (B) evaluation on a compiled skill directory. */
 export async function runEvalSuite(params: {
   suite: EvalSuite;
@@ -68,7 +76,7 @@ export async function runEvalSuite(params: {
   targetModelId: string;
   judgeModelId: string;
   maxBudgetUsd: number;
-}): Promise<EvalResult> {
+}, llm: EvalLlm = defaultEvalLlm): Promise<EvalResult> {
   const budget = new BudgetLedger(params.maxBudgetUsd);
   const skillContext = loadSkillContext(params.skillDir);
 
@@ -79,7 +87,7 @@ export async function runEvalSuite(params: {
   let negativeTotal = 0;
 
   for (const task of params.suite.tasks) {
-    const control = await callTextLlm({
+    const control = await llm.text({
       stage: "novelty_baseline",
       modelId: params.targetModelId,
       prompt: task.prompt,
@@ -87,7 +95,7 @@ export async function runEvalSuite(params: {
       budget,
     });
 
-    const treatment = await callTextLlm({
+    const treatment = await llm.text({
       stage: "novelty_baseline",
       modelId: params.targetModelId,
       system: `You have the following Agent Skill available. Apply its patterns ONLY when trigger conditions match and NO anti-triggers apply. If no pattern applies or an anti-trigger matches, ignore the playbook and answer normally using standard engineering best practices.\n\n${skillContext}`,
@@ -108,7 +116,7 @@ ${control.text}
 --- TREATMENT (B) ---
 ${treatment.text}`;
 
-    const { object: score } = await callStructuredLlm({
+    const { object: score } = await llm.judge({
       stage: "novelty_judge",
       modelId: params.judgeModelId,
       prompt: judgePrompt,

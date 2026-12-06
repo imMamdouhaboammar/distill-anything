@@ -1,9 +1,9 @@
-import { describe, expect, it, mock } from "bun:test";
+import { describe, expect, it } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { StageCost } from "../../src/schemas/report";
-import type { EvalSuite, EvalTask } from "../../src/eval/runner";
+import { runEvalSuite, EvalSuiteSchema, type EvalSuite, type EvalTask } from "../../src/eval/runner";
 
 // Deterministic judge: a task whose prompt carries the JUDGE_FAIL marker is
 // scored as a treatment failure; every other task passes with a treatment win.
@@ -16,12 +16,12 @@ const fakeCost: StageCost = {
   durationMs: 0,
 };
 
-mock.module("../../src/core/llm", () => ({
-  callTextLlm: async (params: { prompt: string }) => ({
+const llm = {
+  text: async (params: { prompt: string }) => ({
     text: `stub answer for: ${params.prompt}`,
     cost: fakeCost,
   }),
-  callStructuredLlm: async (params: { prompt: string }) => {
+  judge: async (params: { prompt: string }) => {
     const failed = params.prompt.includes("JUDGE_FAIL");
     return {
       object: {
@@ -33,9 +33,7 @@ mock.module("../../src/core/llm", () => ({
       cost: fakeCost,
     };
   },
-}));
-
-const { runEvalSuite, EvalSuiteSchema } = await import("../../src/eval/runner");
+};
 
 function makeSkillDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "eval-skill-"));
@@ -63,7 +61,7 @@ async function run(tasks: EvalTask[]) {
     targetModelId: "codex:gpt-5",
     judgeModelId: "codex:gpt-5",
     maxBudgetUsd: 5,
-  });
+  }, llm);
 }
 
 const positives = (n: number, failFirst = 0): EvalTask[] =>
