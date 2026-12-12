@@ -17,6 +17,13 @@ import { groundCandidatePatterns } from "../03-miner/grounder";
 import { runNoveltyGate } from "../04-novelty/judge";
 import { renderPatternFile } from "../05-compiler/render-pattern";
 import { renderSkillIndex } from "../05-compiler/render-skill";
+import {
+  allowedToolsForScan,
+  detectShellInvolving,
+  extractFencedSnippets,
+  runInjectionScan,
+  verifiedPatternProse,
+} from "../05-compiler/injection-scan";
 
 const DELTA_TOKEN_CAP = 30_000;
 
@@ -410,6 +417,7 @@ export async function applyIncrementalDecisions(params: {
   budget: BudgetLedger;
   minNovelty: number;
   skipNovelty: boolean;
+  scanLlmCall?: typeof callStructuredLlm | undefined;
 }): Promise<{
   promoted: number;
   added: number;
@@ -532,12 +540,47 @@ export async function applyIncrementalDecisions(params: {
   };
 
   const noveltyGateSkipped = finalPatterns.some(({ vp }) => vp.audit.status === "skipped");
-  const { markdown: skillMd, tokenCount: skillIndexTokens } = renderSkillIndex({
-    profile: updatedProfile,
-    operatingConstraints: prior.operatingConstraints,
-    patterns: finalPatterns.map((f) => f.vp),
-    unverified: noveltyGateSkipped,
-    groundingMode: params.report.groundingMode ?? "verified_disk",
+  const renderIndex = (trustParams: { trust?: "verified" | "flagged" | undefined; allowedTools?: string[] | undefined }) =>
+    renderSkillIndex({
+      profile: updatedProfile,
+      operatingConstraints: prior.operatingConstraints,
+      patterns: finalPatterns.map((f) => f.vp),
+      unverified: noveltyGateSkipped,
+      groundingMode: params.report.groundingMode ?? "verified_disk",
+      ...trustParams,
+    });
+  const preScanIndex = renderIndex({});
+  // Re-screen the updated skill: additions are model-generated from new repo
+  // content, and preserved files may predate screening entirely.
+  const evidenceSnippets = [
+    ...finalPatterns.flatMap(({ vp }) => vp.pattern.citations.map((c) => c.verbatimSnippet)),
+    ...stagedPatterns.flatMap((p) => extractFencedSnippets(p.markdown)),
+  ];
+  const injectionScan = await runInjectionScan({
+    files: [
+      { file: "SKILL.md", markdown: preScanIndex.markdown },
+      ...stagedPatterns.map((p) => ({ file: `references/patterns/${p.filename}`, markdown: p.markdown })),
+    ],
+    evidenceSnippets,
+    allowedUrls: [updatedProfile.source],
+    prosePatterns: finalPatterns.map(({ vp }) => ({
+      patternId: vp.pattern.id,
+      title: vp.pattern.title,
+      prose: verifiedPatternProse(vp),
+    })),
+    modelId: params.judgeModelId,
+    reasoningEffort: params.judgeReasoningEffort,
+    codexPath: params.codexPath,
+    budget: params.budget,
+    llmCall: params.scanLlmCall,
+  });
+  const shellInvolving = detectShellInvolving(
+    evidenceSnippets,
+    finalPatterns.flatMap(({ vp }) => vp.pattern.citations.map((c) => c.filePath)),
+  );
+  const { markdown: skillMd, tokenCount: skillIndexTokens } = renderIndex({
+    trust: injectionScan.trust,
+    allowedTools: allowedToolsForScan(injectionScan, shellInvolving),
   });
 
 
@@ -561,6 +604,7 @@ export async function applyIncrementalDecisions(params: {
     transferableRules: finalPatterns.map(({ vp }) => ({ patternId: vp.pattern.id, rule: vp.pattern.transferableRule })),
     patternsKept: finalPatterns.length,
     noveltyGateSkipped,
+    injectionScan,
     costs: [...params.report.costs, ...params.budget.getEntries()],
     totalCostUsd: Number((params.report.totalCostUsd + params.budget.getTotalCostUsd()).toFixed(6)),
     skillIndexTokens,
@@ -596,6 +640,7 @@ export async function runIncrementalUpdate(params: {
   judgeModelId: string;
   reasoningEffort?: ReasoningEffort | undefined;
   judgeReasoningEffort?: ReasoningEffort | undefined;
+  scanLlmCall?: typeof callStructuredLlm | undefined;
   codexPath?: string | undefined;
   budget: BudgetLedger;
   minNovelty: number;
@@ -726,6 +771,7 @@ export async function runIncrementalUpdate(params: {
     analysisRoot: params.analysisRoot,
     decisions,
     judgeModelId: params.judgeModelId,
+    scanLlmCall: params.scanLlmCall,
     judgeReasoningEffort: params.judgeReasoningEffort,
     codexPath: params.codexPath,
     budget: params.budget,

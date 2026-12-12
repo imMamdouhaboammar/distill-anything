@@ -11,6 +11,21 @@ import { renderPatternFile } from "../../src/stages/05-compiler/render-pattern";
 import { loadDistilledSkills } from "../../src/stages/06-merge/synthesize";
 import { applyIncrementalDecisions } from "../../src/stages/update/incremental";
 
+// Hermetic G2 injection-scan fake: the scan is fail-closed in production, so
+// tests inject a clean verdict instead of spawning a real Codex call.
+const fakeInjectionScanLlm = (async () => ({
+  object: { manipulative: false, findings: [] },
+  cost: {
+    stage: "injection_scan",
+    model: "codex:fake",
+    inputTokens: 1,
+    outputTokens: 1,
+    costUsd: 0,
+    durationMs: 1,
+  },
+})) as never;
+
+
 const SKIPPED_AUDIT_LINE = "- **Novelty Audit**: `not evaluated` (novelty gate skipped via --skip-novelty)";
 const SCORED_AUDIT_LINE = "- **Novelty Audit**: `4/5` (Transferability: `4/5`)";
 
@@ -183,6 +198,7 @@ describe("skipped novelty audits are explicit, never fabricated scores", () => {
       });
 
       const applied = await applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
         outSkillDir: skillDir,
         report,
         fromSha: "aaaa1111",
@@ -220,6 +236,7 @@ describe("skipped novelty audits are explicit, never fabricated scores", () => {
       });
 
       const applied = await applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
         outSkillDir: skillDir,
         report,
         fromSha: "aaaa1111",
@@ -326,6 +343,7 @@ test("an incremental rebuild removes ambiguous numeric scores from an old skip-r
     });
     writeFileSync(join(skillDir, "SKILL.md"), "# Legacy (Unverified — Novelty Gate Skipped)\n");
     const applied = await applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
       outSkillDir: skillDir,
       report,
       fromSha: "aaaa1111",

@@ -30,6 +30,7 @@ const SharedOptionsShape = {
   noGit: z.boolean().default(false),
   publish: z.boolean().optional(),
   publishRepo: z.string().min(1).optional(),
+  allowFlagged: z.boolean().default(false),
   discuss: z.boolean().optional(),
   discussTarget: z.enum(["auto", "source", "awesome"]).optional(),
   json: z.boolean().default(false),
@@ -96,6 +97,7 @@ export const CliMergeOptionsSchema = z.object({
   maxBudget: z.coerce.number().positive().default(10.0),
   publish: z.boolean().optional(),
   publishRepo: z.string().min(1).optional(),
+  allowFlagged: z.boolean().default(false),
   discuss: z.boolean().optional(),
   discussTarget: z.enum(["auto", "source", "awesome"]).optional(),
   json: z.boolean().default(false),
@@ -107,6 +109,7 @@ export const CliPublishOptionsSchema = z.object({
   repo: z.string().min(1).optional(),
   branch: z.string().min(1).optional(),
   setDefault: z.boolean().default(false),
+  allowFlagged: z.boolean().default(false),
   discuss: z.boolean().optional(),
   discussTarget: z.enum(["auto", "source", "awesome"]).optional(),
   json: z.boolean().default(false),
@@ -209,6 +212,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--publish", "Publish unified skill to the configured awesome repo (default: enabled)")
     .option("--no-publish", "Skip publishing the unified skill")
     .option("--publish-repo <repo>", "Override awesome repository (owner/repo or Git URL)")
+    .option("--allow-flagged", "Publish even when injection screening flagged the skill", false)
     .option("--discuss", "Open a new GitHub Discussion with the unified playbook")
     .option("--discuss-target <target>", "Discussion target repo (auto|source|awesome)")
     .option("--json", "Emit machine-readable report to stdout", false)
@@ -234,6 +238,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
       };
       if (publishExplicit) rawOpts.publish = Boolean(opts.publish);
       if (opts.publishRepo) rawOpts.publishRepo = opts.publishRepo;
+      rawOpts.allowFlagged = Boolean(opts.allowFlagged);
       if (opts.discuss) rawOpts.discuss = true;
       if (opts.discussTarget) rawOpts.discussTarget = opts.discussTarget;
       parsedResult = CliMergeOptionsSchema.parse(rawOpts);
@@ -246,6 +251,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--repo <repo>", "Target awesome repository (owner/repo or Git URL)")
     .option("--branch <branch>", "Target git branch (default: main)")
     .option("--set-default", "Save --repo as the default auto-publish repository in config", false)
+    .option("--allow-flagged", "Publish even when injection screening flagged the skill", false)
     .option("--discuss", "Open a new GitHub Discussion with the published playbook")
     .option("--discuss-target <target>", "Discussion target repo (auto|source|awesome)")
     .option("--json", "Emit machine-readable JSON result to stdout", false)
@@ -255,6 +261,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
         mode: "publish",
         skillDir,
         setDefault: Boolean(opts.setDefault),
+        allowFlagged: Boolean(opts.allowFlagged),
         json: Boolean(opts.json),
       };
       if (opts.repo) rawOpts.repo = opts.repo;
@@ -313,6 +320,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--publish", "Publish compiled skill to the configured awesome repo (default: enabled)")
     .option("--no-publish", "Skip publishing the compiled skill")
     .option("--publish-repo <repo>", "Override awesome repository (owner/repo or Git URL)")
+    .option("--allow-flagged", "Publish even when injection screening flagged the skill", false)
     .option("--discuss", "Open a new GitHub Discussion with the distilled playbook")
     .option("--discuss-target <target>", "Discussion target repo (auto|source|awesome)")
     .option("--json", "Emit machine-readable report to stdout", false)
@@ -347,6 +355,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
       };
       if (publishExplicit) rawOpts.publish = Boolean(opts.publish);
       if (opts.publishRepo) rawOpts.publishRepo = opts.publishRepo;
+      rawOpts.allowFlagged = Boolean(opts.allowFlagged);
       if (opts.discuss) rawOpts.discuss = true;
       if (opts.discussTarget) rawOpts.discussTarget = opts.discussTarget;
       parsedResult = CliFromFindingsOptionsSchema.parse(rawOpts);
@@ -374,6 +383,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--publish", "Publish compiled skill to the configured awesome repo (default: enabled)")
     .option("--no-publish", "Skip publishing the compiled skill")
     .option("--publish-repo <repo>", "Override awesome repository (owner/repo or Git URL)")
+    .option("--allow-flagged", "Publish even when injection screening flagged the skill", false)
     .option("--discuss", "Open a new GitHub Discussion with the distilled playbook")
     .option("--discuss-target <target>", "Discussion target repo (auto|source|awesome)")
     .option("--json", "Emit machine-readable report to stdout", false)
@@ -407,6 +417,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
       };
       if (publishExplicit) rawOpts.publish = Boolean(opts.publish);
       if (opts.publishRepo) rawOpts.publishRepo = opts.publishRepo;
+      rawOpts.allowFlagged = Boolean(opts.allowFlagged);
       if (opts.discuss) rawOpts.discuss = true;
       if (opts.discussTarget) rawOpts.discussTarget = opts.discussTarget;
       parsedResult = CliRepoOptionsSchema.parse(rawOpts);

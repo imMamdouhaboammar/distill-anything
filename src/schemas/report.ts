@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { RepoProfileSchema } from "./repo-profile";
+import { InjectionScanReportSchema } from "./injection-scan";
 
 export const StageCostSchema = z.object({
-  stage: z.enum(["miner", "novelty_baseline", "novelty_judge", "merge_synthesizer", "incremental_updater"]),
+  stage: z.enum(["miner", "novelty_baseline", "novelty_judge", "merge_synthesizer", "incremental_updater", "injection_scan"]),
   model: z.string(),
   inputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
@@ -56,6 +57,7 @@ export const DistillReportSchema = z.object({
   profile: RepoProfileSchema,
   outputPath: z.string(),
   groundingMode: GroundingModeSchema.optional(),
+  injectionScan: InjectionScanReportSchema.optional(),
   minNovelty: z.number().int().min(1).max(5).optional(),
   noveltyGateSkipped: z.boolean().optional(),
   totalCandidatesExtracted: z.number().int().nonnegative(),

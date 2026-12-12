@@ -6,6 +6,21 @@ import { BudgetLedger } from "../../src/core/budget";
 import { applyIncrementalDecisions } from "../../src/stages/update/incremental";
 import type { DistillReport } from "../../src/schemas/report";
 
+// Hermetic G2 injection-scan fake: the scan is fail-closed in production, so
+// tests inject a clean verdict instead of spawning a real Codex call.
+const fakeInjectionScanLlm = (async () => ({
+  object: { manipulative: false, findings: [] },
+  cost: {
+    stage: "injection_scan",
+    model: "codex:fake",
+    inputTokens: 1,
+    outputTokens: 1,
+    costUsd: 0,
+    durationMs: 1,
+  },
+})) as never;
+
+
 function patternMarkdown(title: string, marker: string): string {
   return `# ${title}
 
@@ -100,6 +115,7 @@ function setupThreePatterns(outDir: string, slug: string): { report: DistillRepo
 
 async function applyDeprecation(outDir: string, slug: string, report: DistillReport, patternId: string) {
   return applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
     outSkillDir: join(outDir, slug),
     report,
     fromSha: "aaaa1111",

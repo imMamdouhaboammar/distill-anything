@@ -19,6 +19,12 @@ import { runNoveltyGate } from "../src/stages/04-novelty/judge";
 import { renderPatternFile } from "../src/stages/05-compiler/render-pattern";
 import { writeCompiledArtifact } from "../src/stages/05-compiler/write-patterns";
 import { renderSkillIndex } from "../src/stages/05-compiler/render-skill";
+import {
+  allowedToolsForScan,
+  detectShellInvolving,
+  runInjectionScan,
+  verifiedPatternProse,
+} from "../src/stages/05-compiler/injection-scan";
 import { aggregateMergedMaturity, MergeInputError, MergeNoGroundedPatternsError, mergeSkills } from "../src/stages/06-merge/synthesize";
 import { formatOrgScanTable, scanOrganization } from "../src/stages/org-scan/scanner";
 import {
@@ -32,6 +38,7 @@ import { runIncrementalUpdate } from "../src/stages/update/incremental";
 import { skippedNoveltyAudit, type VerifiedPattern } from "../src/schemas/novelty";
 import type { RepoProfile } from "../src/schemas/repo-profile";
 import type { DistillReport, DroppedPatternLog, GroundingMode } from "../src/schemas/report";
+import type { InjectionScanReport } from "../src/schemas/injection-scan";
 
 function buildUngroundedProfile(findingsFile: string, nameOverride?: string): RepoProfile {
   const base = basename(findingsFile, extname(findingsFile));
@@ -111,6 +118,7 @@ function maybeAutoPublish(params: {
   skillDir: string;
   cliPublish?: boolean | undefined;
   cliRepo?: string | undefined;
+  allowFlagged?: boolean | undefined;
   reporter: Reporter;
 }): AutoPublishOutcome {
   const savedConfig = tryLoadConfig();
@@ -139,6 +147,7 @@ function maybeAutoPublish(params: {
       skillDir: params.skillDir,
       repo: settings.repo,
       branch: settings.branch,
+      allowFlagged: params.allowFlagged,
     });
     if (res.status === "published") {
       outcome.published = true;
@@ -169,6 +178,7 @@ function publishAndDiscuss(params: {
   skillDir: string;
   publish?: boolean | undefined;
   publishRepo?: string | undefined;
+  allowFlagged?: boolean | undefined;
   discuss?: boolean | undefined;
   discussTarget?: "auto" | "source" | "awesome" | undefined;
   reporter: Reporter;
@@ -177,6 +187,7 @@ function publishAndDiscuss(params: {
     skillDir: params.skillDir,
     cliPublish: params.publish,
     cliRepo: params.publishRepo,
+    allowFlagged: params.allowFlagged,
     reporter: params.reporter,
   });
   maybeOpenDiscussion({
@@ -290,6 +301,7 @@ function handlePublishMode(
       skillDir: options.skillDir,
       repo: targetRepo,
       branch: targetBranch,
+      allowFlagged: options.allowFlagged,
     });
 
     if (options.setDefault && savedConfig) {
@@ -513,6 +525,7 @@ function writeMergedArtifacts(
     costs: budget.getEntries(),
     totalCostUsd: Number(budget.getTotalCostUsd().toFixed(6)),
     skillIndexTokens: merged.skillIndexTokens,
+    injectionScan: merged.injectionScan,
   };
   writeFileSync(join(outSkillDir, "distill-report.json"), JSON.stringify(report, null, 2));
   return { outSkillDir, report };
@@ -541,6 +554,7 @@ async function handleMergeMode(
       skillDir: outSkillDir,
       publish: options.publish,
       publishRepo: options.publishRepo,
+      allowFlagged: options.allowFlagged,
       discuss: options.discuss,
       discussTarget: options.discussTarget,
       reporter,
@@ -612,6 +626,7 @@ async function runRepoIncrementalUpdate(
       skillDir: resolve(options.out, ingest.profile.skillSlug),
       publish: options.publish,
       publishRepo: options.publishRepo,
+      allowFlagged: options.allowFlagged,
       discuss: options.discuss,
       discussTarget: options.discussTarget,
       reporter,
@@ -679,6 +694,7 @@ function writeDistillReport(params: {
   partialOverlapPatterns?: DistillReport["partialOverlapPatterns"];
   keptPatterns?: VerifiedPattern[];
   noveltyGateSkipped?: boolean;
+  injectionScan?: InjectionScanReport;
 }): DistillReport {
   const report: DistillReport = {
     version: "1.0",
@@ -704,6 +720,9 @@ function writeDistillReport(params: {
   };
   if (params.partialOverlapPatterns && params.partialOverlapPatterns.length > 0) {
     report.partialOverlapPatterns = params.partialOverlapPatterns;
+  }
+  if (params.injectionScan) {
+    report.injectionScan = params.injectionScan;
   }
   writeFileSync(join(params.outSkillDir, "distill-report.json"), JSON.stringify(report, null, 2));
   return report;
@@ -802,7 +821,7 @@ async function runRepoOrFindingsMining(
   return { ingest, profile, mined, groundingMode };
 }
 
-function compileAndWriteSkill(params: {
+async function compileAndWriteSkill(params: {
   outSkillDir: string;
   providerName: string;
   profile: RepoProfile;
@@ -812,18 +831,51 @@ function compileAndWriteSkill(params: {
   kept: VerifiedPattern[];
   dropped: DroppedPatternLog[];
   budget: BudgetLedger;
-}): DistillReport {
+  exec: ExecutionConfig;
+}): Promise<DistillReport> {
   const files = params.kept.map((vp, idx) => ({
     filename: `${String(idx + 1).padStart(2, "0")}-${vp.pattern.id}.md`,
     markdown: renderPatternFile(vp, params.profile.primaryLanguage).markdown,
   }));
 
-  const { markdown: skillMd, tokenCount: skillIndexTokens } = renderSkillIndex({
-    profile: params.profile,
-    operatingConstraints: params.mined.operatingConstraints,
-    patterns: params.kept,
-    unverified: params.options.skipNovelty,
-    groundingMode: params.groundingMode,
+  const renderIndex = (trustParams: { trust?: InjectionScanReport["trust"] | undefined; allowedTools?: string[] | undefined }) =>
+    renderSkillIndex({
+      profile: params.profile,
+      operatingConstraints: params.mined.operatingConstraints,
+      patterns: params.kept,
+      unverified: params.options.skipNovelty,
+      groundingMode: params.groundingMode,
+      ...trustParams,
+    });
+  const preScanIndex = renderIndex({});
+
+  // Screen the compiled skill for prompt injection before it can be
+  // published: pattern prose is model-generated from untrusted repo content.
+  const evidenceSnippets = params.kept.flatMap((vp) => vp.pattern.citations.map((c) => c.verbatimSnippet));
+  const injectionScan = await runInjectionScan({
+    files: [
+      { file: "SKILL.md", markdown: preScanIndex.markdown },
+      ...files.map((f) => ({ file: `references/patterns/${f.filename}`, markdown: f.markdown })),
+    ],
+    evidenceSnippets,
+    allowedUrls: [params.profile.source],
+    prosePatterns: params.kept.map((vp) => ({
+      patternId: vp.pattern.id,
+      title: vp.pattern.title,
+      prose: verifiedPatternProse(vp),
+    })),
+    modelId: params.exec.effectiveJudgeModel,
+    reasoningEffort: params.exec.effectiveJudgeReasoning,
+    codexPath: params.exec.codexPath,
+    budget: params.budget,
+  });
+  const shellInvolving = detectShellInvolving(
+    evidenceSnippets,
+    params.kept.flatMap((vp) => vp.pattern.citations.map((c) => c.filePath)),
+  );
+  const { markdown: skillMd, tokenCount: skillIndexTokens } = renderIndex({
+    trust: injectionScan.trust,
+    allowedTools: allowedToolsForScan(injectionScan, shellInvolving),
   });
 
   const partialOverlapPatterns = params.kept
@@ -854,6 +906,7 @@ function compileAndWriteSkill(params: {
         partialOverlapPatterns,
         keptPatterns: params.kept,
         noveltyGateSkipped: params.kept.some((vp) => vp.audit.status === "skipped"),
+        injectionScan,
       });
     },
   });
@@ -910,7 +963,7 @@ async function handleDistillMode(
       return 4;
     }
 
-    const report = compileAndWriteSkill({
+    const report = await compileAndWriteSkill({
       outSkillDir,
       providerName,
       profile: stage.profile,
@@ -920,13 +973,20 @@ async function handleDistillMode(
       kept,
       dropped,
       budget,
+      exec,
     });
 
     reporter.printReport(report);
+    if (report.injectionScan?.trust === "flagged") {
+      reporter.warn(
+        `Injection screening flagged this skill (${report.injectionScan.g1Findings.length} G1 findings, ${report.injectionScan.g2Findings.length} G2 findings); publish is gated. See distill-report.json.`,
+      );
+    }
     publishAndDiscuss({
       skillDir: outSkillDir,
       publish: options.publish,
       publishRepo: options.publishRepo,
+      allowFlagged: options.allowFlagged,
       discuss: options.discuss,
       discussTarget: options.discussTarget,
       reporter,

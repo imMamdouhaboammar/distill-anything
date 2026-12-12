@@ -5,6 +5,7 @@ import { spawnSync } from "node:child_process";
 import type { DistillReport } from "../../schemas/report";
 import { inspectSkillDirectory } from "../../mcp/verify";
 import type { DistillConfig } from "../../core/config";
+import { extractFencedSnippets, scanSkillFilesG1 } from "../05-compiler/injection-scan";
 
 export const DEFAULT_AWESOME_REPO = "imMamdouhaboammar/awesome-distilled-skills";
 
@@ -156,15 +157,51 @@ export function validateSkillDirForPublish(skillDir: string): { absDir: string; 
   return { absDir, report };
 }
 
+/**
+ * Injection-screening publish gate: refuses skills whose compile-time scan
+ * flagged them, and re-runs the deterministic G1 scan over the exact files
+ * being published so post-compile tampering (or a legacy skill compiled
+ * before screening existed) cannot slip payloads through.
+ */
+function assertPublishableTrust(params: {
+  report: DistillReport;
+  files: Array<{ relativePath: string; content: string }>;
+  absDir: string;
+  allowFlagged: boolean;
+}): void {
+  const { report, files, absDir, allowFlagged } = params;
+  const evidenceSnippets = files
+    .filter((f) => f.relativePath.startsWith("references/patterns/"))
+    .flatMap((f) => extractFencedSnippets(f.content));
+  const publishTimeFindings = scanSkillFilesG1(
+    files
+      .filter((f) => f.relativePath !== "distill-report.json")
+      .map((f) => ({ file: f.relativePath, markdown: f.content })),
+    { snippets: evidenceSnippets, allowedUrls: [report.profile.source] },
+  );
+  const recorded = report.injectionScan;
+  const flagged = recorded?.trust === "flagged" || publishTimeFindings.length > 0;
+  if (flagged && !allowFlagged) {
+    throw new PublishError(
+      `Skill "${report.profile.skillSlug}" is flagged by injection screening ` +
+        `(${recorded?.g1Findings.length ?? 0} recorded G1 findings, ${recorded?.g2Findings.length ?? 0} G2 findings, ` +
+        `${publishTimeFindings.length} publish-time G1 findings); refusing to publish. ` +
+        `See ${join(absDir, "distill-report.json")}. Pass --allow-flagged to override.`,
+    );
+  }
+}
+
 export function publishSkillToAwesomeRepo(params: {
   skillDir: string;
   repo: string;
   branch?: string | undefined;
   workDir?: string | undefined;
+  allowFlagged?: boolean | undefined;
 }): PublishResult {
   const branch = params.branch?.trim() || "main";
   const repoUrl = resolvePublishRepoUrl(params.repo);
-  const { files, report } = inspectPublishArtifact(params.skillDir);
+  const { absDir, files, report } = inspectPublishArtifact(params.skillDir);
+  assertPublishableTrust({ report, files, absDir, allowFlagged: params.allowFlagged ?? false });
   const skillSlug = report.profile.skillSlug;
 
   const safeKey = params.repo.replace(/[^A-Za-z0-9_.-]+/g, "_");

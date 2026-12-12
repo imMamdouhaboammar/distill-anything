@@ -14,6 +14,21 @@ import type { MergeSynthesisOutput } from "../../src/schemas/merge";
 import type { VerifiedPattern } from "../../src/schemas/novelty";
 import type { DistillReport } from "../../src/schemas/report";
 
+// Hermetic G2 injection-scan fake: the scan is fail-closed in production, so
+// tests inject a clean verdict instead of spawning a real Codex call.
+const fakeInjectionScanLlm = (async () => ({
+  object: { manipulative: false, findings: [] },
+  cost: {
+    stage: "injection_scan",
+    model: "codex:fake",
+    inputTokens: 1,
+    outputTokens: 1,
+    costUsd: 0,
+    durationMs: 1,
+  },
+})) as never;
+
+
 /**
  * A verified snippet that is itself Markdown documentation: it contains a
  * triple-backtick fenced block, a four-backtick fenced block (which itself
@@ -192,6 +207,7 @@ export const alsoPlain = 1;
       writeFileSync(join(patternsDir, "01-fence-citation.md"), markdown);
 
       const applied = await applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
         outSkillDir: skillDir,
         report,
         fromSha: "aaaa1111",

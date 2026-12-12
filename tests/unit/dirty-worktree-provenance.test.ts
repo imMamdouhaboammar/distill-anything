@@ -9,6 +9,21 @@ import type { DistillReport } from "../../src/schemas/report";
 import { ingestRepository } from "../../src/stages/01-ingest";
 import { computeGitDelta, runIncrementalUpdate } from "../../src/stages/update/incremental";
 
+// Hermetic G2 injection-scan fake: the scan is fail-closed in production, so
+// tests inject a clean verdict instead of spawning a real Codex call.
+const fakeInjectionScanLlm = (async () => ({
+  object: { manipulative: false, findings: [] },
+  cost: {
+    stage: "injection_scan",
+    model: "codex:fake",
+    inputTokens: 1,
+    outputTokens: 1,
+    costUsd: 0,
+    durationMs: 1,
+  },
+})) as never;
+
+
 function runGit(args: string[], cwd: string): string {
   const proc = Bun.spawnSync(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
   if (proc.exitCode !== 0) {
@@ -160,6 +175,7 @@ describe("dirty worktree provenance (issue #63)", () => {
       writeFileSync(join(repoDir, "src/app.ts"), "export const v = 99; // uncommitted\n");
 
       const outcome = await runIncrementalUpdate({
+        scanLlmCall: fakeInjectionScanLlm,
         repoRoot: repoDir,
         analysisRoot: repoDir,
         outDir,

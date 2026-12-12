@@ -14,6 +14,21 @@ import {
 } from "../../src/stages/06-merge/synthesize";
 import { applyIncrementalDecisions } from "../../src/stages/update/incremental";
 
+// Hermetic G2 injection-scan fake: the scan is fail-closed in production, so
+// tests inject a clean verdict instead of spawning a real Codex call.
+const fakeInjectionScanLlm = (async () => ({
+  object: { manipulative: false, findings: [] },
+  cost: {
+    stage: "injection_scan",
+    model: "codex:fake",
+    inputTokens: 1,
+    outputTokens: 1,
+    costUsd: 0,
+    durationMs: 1,
+  },
+})) as never;
+
+
 function makePattern(overrides: Partial<CandidatePattern> = {}): CandidatePattern {
   return {
     id: "bounded-queue-backpressure",
@@ -262,6 +277,7 @@ describe("duplicate pattern IDs are rejected before indexing or applying decisio
 
       await expect(
         applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
           outSkillDir: skillDir,
           report,
           fromSha: "aaaa1111",
@@ -296,6 +312,7 @@ describe("duplicate pattern IDs are rejected before indexing or applying decisio
 
       await expect(
         applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
           outSkillDir: skillDir,
           report,
           fromSha: "aaaa1111",
@@ -328,6 +345,7 @@ describe("duplicate pattern IDs are rejected before indexing or applying decisio
 
       await expect(
         applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
           outSkillDir: skillDir,
           report,
           fromSha: "aaaa1111",

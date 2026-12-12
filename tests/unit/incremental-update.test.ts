@@ -15,6 +15,21 @@ import {
 import type { DistillReport } from "../../src/schemas/report";
 import type { CandidatePattern } from "../../src/schemas/pattern";
 
+// Hermetic G2 injection-scan fake: the scan is fail-closed in production, so
+// tests inject a clean verdict instead of spawning a real Codex call.
+const fakeInjectionScanLlm = (async () => ({
+  object: { manipulative: false, findings: [] },
+  cost: {
+    stage: "injection_scan",
+    model: "codex:fake",
+    inputTokens: 1,
+    outputTokens: 1,
+    costUsd: 0,
+    durationMs: 1,
+  },
+})) as never;
+
+
 function makeCandidate(
   id: string,
   citation: { filePath: string; startLine: number; endLine: number; verbatimSnippet: string },
@@ -222,6 +237,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       const budget = new BudgetLedger(1.0);
 
       const outcome = await runIncrementalUpdate({
+        scanLlmCall: fakeInjectionScanLlm,
         source: fixtureSource,
         repoRoot: repoDir,
         analysisRoot: repoDir,
@@ -269,6 +285,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
 
       const budget = new BudgetLedger(1.0);
       const outcome = await runIncrementalUpdate({
+        scanLlmCall: fakeInjectionScanLlm,
         source: fixtureSource,
         repoRoot: repoDir,
         analysisRoot: repoDir,
@@ -349,6 +366,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       const budget = new BudgetLedger(1.0);
 
       const applied = await applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
         outSkillDir: join(outDir, "my-skill"),
         report,
         fromSha: "aaaa1111",
@@ -418,6 +436,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
 
       const budget = new BudgetLedger(1.0);
       const applied = await applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
         outSkillDir: join(outDir, "my-skill"),
         report,
         fromSha: "aaaa1111",
@@ -566,6 +585,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
 
       const budget = new BudgetLedger(1.0);
       const outcome = await runIncrementalUpdate({
+        scanLlmCall: fakeInjectionScanLlm,
         source: fixtureSource,
         repoRoot: shallowDir,
         analysisRoot: shallowDir,
@@ -624,6 +644,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       const budget = new BudgetLedger(0);
       await expect(
         applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
           outSkillDir: skillDir,
           report,
           fromSha: "aaaa1111",
@@ -704,6 +725,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       const budget = new BudgetLedger(1.0);
 
       const applied = await applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
         outSkillDir: join(outDir, "my-skill"),
         report,
         fromSha: "aaaa1111",
@@ -767,6 +789,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       const budget = new BudgetLedger(1.0);
 
       const applied = await applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
         outSkillDir: join(outDir, "my-skill"),
         report,
         fromSha: "aaaa1111",
@@ -818,6 +841,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       const budget = new BudgetLedger(1.0);
 
       const applied = await applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
         outSkillDir: join(outDir, "my-skill"),
         report,
         fromSha: "aaaa1111",
@@ -874,6 +898,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       const budget = new BudgetLedger(1.0);
 
       const applied = await applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
         outSkillDir: join(outDir, "my-skill"),
         report,
         fromSha: "aaaa1111",
@@ -930,6 +955,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       const budget = new BudgetLedger(1.0);
 
       const applied = await applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
         outSkillDir: join(outDir, "my-skill"),
         report,
         fromSha: "aaaa1111",
@@ -984,6 +1010,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       const budget = new BudgetLedger(1.0);
 
       const outcome = await runIncrementalUpdate({
+        scanLlmCall: fakeInjectionScanLlm,
         repoRoot: repoDir,
         analysisRoot: join(repoDir, "packages/b"),
         outDir,
@@ -1026,6 +1053,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       const budget = new BudgetLedger(1.0);
 
       const outcome = await runIncrementalUpdate({
+        scanLlmCall: fakeInjectionScanLlm,
         repoRoot: repoDir,
         analysisRoot: repoDir,
         outDir,
@@ -1069,6 +1097,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
       const budget = new BudgetLedger(1.0);
 
       const outcome = await runIncrementalUpdate({
+        scanLlmCall: fakeInjectionScanLlm,
         repoRoot: repoDir,
         analysisRoot: repoDir,
         outDir,
@@ -1167,6 +1196,7 @@ describe("semantic config and manifests count as source changes", () => {
 
       const budget = new BudgetLedger(1.0);
       const outcome = await runIncrementalUpdate({
+        scanLlmCall: fakeInjectionScanLlm,
         source: fixtureSource,
         repoRoot: repoDir,
         analysisRoot: repoDir,
@@ -1225,6 +1255,7 @@ describe("incremental decision validation (issue #80)", () => {
 
       await expect(
         applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
           outSkillDir: skillDir,
           report,
           fromSha: "aaaa1111",
@@ -1485,6 +1516,7 @@ x
         let caught: Error | null = null;
         try {
           await applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
             outSkillDir: skillDir,
             report,
             fromSha: "aaaa1111",
@@ -1522,6 +1554,7 @@ x
       const patternsDir = join(skillDir, "references", "patterns");
 
       const applied = await applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
         outSkillDir: skillDir,
         report,
         fromSha: "aaaa1111",
@@ -1612,6 +1645,7 @@ describe("incremental rebuild preserves verified metadata (issue #71)", () => {
       const budget = new BudgetLedger(1.0);
 
       const applied = await applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
         outSkillDir: join(outDir, "my-skill"),
         report,
         fromSha: "aaaa1111",
@@ -1687,6 +1721,7 @@ describe("incremental rebuild preserves verified metadata (issue #71)", () => {
       const budget = new BudgetLedger(1.0);
 
       const applied = await applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
         outSkillDir: join(outDir, "my-skill"),
         report,
         fromSha: "aaaa1111",
@@ -1755,6 +1790,7 @@ test("uses report rules by ID even when the old decision index omitted quick rul
     report.transferableRules = [{ patternId: "experimental-cache", rule: PRIOR_CACHE_RULE }];
     const skillDir = join(base, "my-skill");
     const applied = await applyIncrementalDecisions({
+        scanLlmCall: fakeInjectionScanLlm,
       outSkillDir: skillDir,
       report,
       fromSha: "aaaa1111",

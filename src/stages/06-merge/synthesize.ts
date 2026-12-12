@@ -27,6 +27,8 @@ import {
 } from "../../schemas/report";
 import { PatternCategorySchema, MaturityTagSchema, findDuplicatePatternIds } from "../../schemas/pattern";
 import type { RepoProfile } from "../../schemas/repo-profile";
+import type { TrustLevel } from "../../schemas/injection-scan";
+import { allowedToolsForScan, detectShellInvolving, runInjectionScan } from "../05-compiler/injection-scan";
 
 const SKILL_INDEX_HARD_CAP = 1200;
 const PATTERN_HARD_CAP = 900;
@@ -519,8 +521,10 @@ function buildMergedSkillMd(params: {
   maxCellWords?: number;
   includeQuickRules: boolean;
   quickRulesLimit?: number;
+  trust?: TrustLevel | undefined;
+  allowedTools?: string[] | undefined;
 }): string {
-  const { outputSlug, loadedSkills, operatingConstraints, patterns, groundingMode, maxCellWords, includeQuickRules, quickRulesLimit } =
+  const { outputSlug, loadedSkills, operatingConstraints, patterns, groundingMode, maxCellWords, includeQuickRules, quickRulesLimit, trust, allowedTools } =
     params;
 
   const sourceList = loadedSkills
@@ -540,6 +544,8 @@ function buildMergedSkillMd(params: {
     "---",
     `name: ${outputSlug}`,
     `description: Unified cross-repo engineering playbook synthesized from ${loadedSkills.length} repositories (${topCategories || "systems"}).`,
+    ...(trust ? [`trust: ${trust}`] : []),
+    ...(allowedTools && allowedTools.length > 0 ? [`allowed-tools: ${allowedTools.join(", ")}`] : []),
     "---",
     "",
     `# ${outputSlug} — Cross-Repo Engineering Playbook`,
@@ -602,6 +608,8 @@ export function compileMergedPlaybook(params: {
   synthesis: MergeSynthesisOutput;
   outputSlug: string;
   maxPatterns: number;
+  trust?: TrustLevel | undefined;
+  allowedTools?: string[] | undefined;
 }): {
   compiledPatterns: CompiledMergedPattern[];
   droppedPatterns: DroppedPatternLog[];
@@ -719,6 +727,8 @@ export function compileMergedPlaybook(params: {
     patterns: compiledPatterns,
     groundingMode,
     includeQuickRules: true,
+    trust: params.trust,
+    allowedTools: params.allowedTools,
   });
 
   if (countTokens(skillMd) > SKILL_INDEX_HARD_CAP) {
@@ -730,6 +740,8 @@ export function compileMergedPlaybook(params: {
       groundingMode,
       maxCellWords: 16,
       includeQuickRules: true,
+      trust: params.trust,
+      allowedTools: params.allowedTools,
     });
   }
 
@@ -744,6 +756,8 @@ export function compileMergedPlaybook(params: {
         maxCellWords: 14,
         includeQuickRules: limit > 0,
         quickRulesLimit: limit,
+        trust: params.trust,
+        allowedTools: params.allowedTools,
       });
       if (countTokens(skillMd) <= SKILL_INDEX_HARD_CAP) break;
     }
@@ -758,6 +772,8 @@ export function compileMergedPlaybook(params: {
         patterns: compiledPatterns,
         groundingMode,
         maxCellWords: words,
+        trust: params.trust,
+        allowedTools: params.allowedTools,
         includeQuickRules: false,
       });
       if (countTokens(skillMd) <= SKILL_INDEX_HARD_CAP) break;
@@ -781,6 +797,7 @@ export async function mergeSkills(params: {
   reasoningEffort?: ReasoningEffort | undefined;
   codexPath?: string | undefined;
   budget: BudgetLedger;
+  scanLlmCall?: typeof callStructuredLlm | undefined;
 }) {
   const loadedSkills = loadDistilledSkills(params.skillDirs);
   const compactSkills = loadedSkills.map((s) => ({
@@ -837,5 +854,57 @@ export async function mergeSkills(params: {
     maxPatterns: params.maxPatterns,
   });
 
-  return { loadedSkills, ...compiled };
+  // Screen the merged skill before it can be published: synthesis prose is
+  // model-generated from source skills distilled from untrusted repos.
+  const evidenceSnippets = compiled.compiledPatterns.flatMap((p) => [
+    ...p.citations.map((c) => c.verbatimSnippet),
+    ...p.conflictBranches.map((b) => b.citation.verbatimSnippet),
+  ]);
+  const injectionScan = await runInjectionScan({
+    files: [
+      { file: "SKILL.md", markdown: compiled.skillMd },
+      ...compiled.compiledPatterns.map((p) => ({
+        file: `references/patterns/${p.filename}`,
+        markdown: p.markdown,
+      })),
+    ],
+    evidenceSnippets,
+    allowedUrls: loadedSkills.flatMap((s) => {
+      const ref = extractGitHubRepo(s.report.profile.source);
+      return ref ? [s.report.profile.source, ref.url] : [s.report.profile.source];
+    }),
+    prosePatterns: compiled.compiledPatterns.map((p) => ({
+      patternId: p.plan.id,
+      title: p.plan.title,
+      prose: [
+        p.plan.problemStatement,
+        p.plan.naiveApproach,
+        p.plan.repoApproach,
+        ...p.plan.tradeOffs,
+        ...p.plan.whenToApply,
+        ...p.plan.antiTriggers,
+        p.plan.transferableRule,
+        ...p.conflictBranches.map((b) => `${b.whenThisWins}\n${b.approach}`),
+      ].join("\n"),
+    })),
+    modelId: params.modelId,
+    reasoningEffort: params.reasoningEffort,
+    codexPath: params.codexPath,
+    budget: params.budget,
+    llmCall: params.scanLlmCall,
+  });
+  const shellInvolving = detectShellInvolving(
+    evidenceSnippets,
+    compiled.compiledPatterns.flatMap((p) => p.citations.map((c) => c.filePath)),
+  );
+  const finalCompiled = compileMergedPlaybook({
+    loadedSkills,
+    synthesis,
+    outputSlug: params.outputSlug,
+    maxPatterns: params.maxPatterns,
+    trust: injectionScan.trust,
+    allowedTools: allowedToolsForScan(injectionScan, shellInvolving),
+  });
+
+  return { loadedSkills, ...finalCompiled, injectionScan };
 }

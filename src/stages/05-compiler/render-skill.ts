@@ -1,6 +1,7 @@
 import type { RepoProfile } from "../../schemas/repo-profile";
 import type { VerifiedPattern } from "../../schemas/novelty";
 import type { GroundingMode } from "../../schemas/report";
+import type { TrustLevel } from "../../schemas/injection-scan";
 import { formatSourceAttribution } from "../../core/attribution";
 import { countTokens } from "../../core/tokens";
 
@@ -26,8 +27,10 @@ function buildSkillMarkdown(params: {
   quickRulesLimit?: number;
   unverified?: boolean;
   groundingMode?: GroundingMode;
+  trust?: TrustLevel | undefined;
+  allowedTools?: string[] | undefined;
 }): string {
-  const { profile, operatingConstraints, patterns, maxCellWords, includeQuickRules, quickRulesLimit, unverified, groundingMode } = params;
+  const { profile, operatingConstraints, patterns, maxCellWords, includeQuickRules, quickRulesLimit, unverified, groundingMode, trust, allowedTools } = params;
   const topCategories = Array.from(new Set(patterns.map((p) => p.pattern.category))).slice(0, 3).join(", ");
   const constraintsSummary = limitWords(operatingConstraints[0] ?? "high reliability or performance is required", 16);
 
@@ -49,6 +52,8 @@ function buildSkillMarkdown(params: {
     "---",
     `name: ${yamlScalar(profile.skillSlug)}`,
     `description: ${yamlScalar(`Engineering playbook distilled from ${profile.repoName} (${profile.primaryLanguage}, ${profile.maturity.classification}). Use when designing or reviewing ${topCategories || "systems"} where ${constraintsSummary}.`)}`,
+    ...(trust ? [`trust: ${trust}`] : []),
+    ...(allowedTools && allowedTools.length > 0 ? [`allowed-tools: ${allowedTools.join(", ")}`] : []),
     "---",
     "",
     `# ${profile.repoName} Engineering Playbook${unverified ? " (Unverified — Novelty Gate Skipped)" : ""}`,
@@ -88,6 +93,8 @@ export function renderSkillIndex(params: {
   patterns: VerifiedPattern[];
   unverified?: boolean;
   groundingMode?: GroundingMode;
+  trust?: TrustLevel | undefined;
+  allowedTools?: string[] | undefined;
 }): { markdown: string; tokenCount: number } {
   let markdown = buildSkillMarkdown({
     ...params,
