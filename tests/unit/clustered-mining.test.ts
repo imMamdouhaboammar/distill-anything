@@ -298,10 +298,29 @@ describe("minePatterns clustered mode", () => {
         return llmResult(params.prompt.includes("src/auth/login.ts") ? [makePattern({})] : [makeBillingPattern()]);
       }) as FakeLlm,
     });
-    expect(seen).toEqual(["miner", "semantic_grounder", "miner", "semantic_grounder"]);
+    expect(seen).toEqual([
+      "miner",
+      "semantic_grounder",
+      "miner",
+      "semantic_grounder",
+      "miner",
+      "semantic_grounder",
+    ]);
     expect(result.groundedPatterns.map((pattern) => pattern.id)).toEqual(["session-token-issuance"]);
-    expect(result.droppedBySemanticGrounder.map((pattern) => pattern.patternId)).toEqual(["guarded-card-charge"]);
+    expect(result.droppedBySemanticGrounder.map((pattern) => pattern.patternId)).toEqual([
+      "guarded-card-charge",
+      "guarded-card-charge",
+    ]);
+    expect(result.totalCandidatesExtracted).toBe(3);
     expect(result.semanticGroundingSkipped).toBe(false);
+    expect(result.clusters?.find((c) => c.name === "src/billing")).toEqual({
+      name: "src/billing",
+      files: 3,
+      candidates: 2,
+      grounded: 0,
+      dropped: 0,
+      gapPass: { attempted: true, newCandidates: 1, newGrounded: 0, stillZero: true },
+    });
   });
 
   it("mines each cluster with its own call and merges grounded patterns", async () => {
@@ -324,6 +343,7 @@ describe("minePatterns clustered mode", () => {
     expect(prompts[0]).toContain("src/auth/login.ts");
     expect(prompts[0]).not.toContain("src/billing/charge.ts");
     expect(prompts[1]).toContain("src/billing/charge.ts");
+    expect(prompts.join("\n")).not.toContain("Gap-Targeted Second Pass");
     expect(result.groundedPatterns.map((p) => p.id).sort()).toEqual([
       "guarded-card-charge",
       "session-token-issuance",
@@ -331,12 +351,29 @@ describe("minePatterns clustered mode", () => {
     expect(result.totalCandidatesExtracted).toBe(2);
     expect(result.groundingFailures).toBe(0);
     expect(result.clusters).toEqual([
-      { name: "src/auth", files: 3, candidates: 1, grounded: 1, dropped: 0 },
-      { name: "src/billing", files: 3, candidates: 1, grounded: 1, dropped: 0 },
+      {
+        name: "src/auth",
+        files: 3,
+        candidates: 1,
+        grounded: 1,
+        dropped: 0,
+        gapPass: { attempted: false, newCandidates: 0, newGrounded: 0, stillZero: false },
+      },
+      {
+        name: "src/billing",
+        files: 3,
+        candidates: 1,
+        grounded: 1,
+        dropped: 0,
+        gapPass: { attempted: false, newCandidates: 0, newGrounded: 0, stillZero: false },
+      },
     ]);
   });
 
-  it("dedupes across clusters and attributes grounded counts to the winning cluster", async () => {
+  it("re-mines a zero-yield cluster with gap context and merges new grounded patterns", async () => {
+    const prompts: string[] = [];
+    let gapCalls = 0;
+    let gapPrompt = "";
     const result = await minePatterns({
       bundle: makeBundle(TWO_CLUSTER_PATHS),
       analysisRoot: fixtureDir,
@@ -345,6 +382,82 @@ describe("minePatterns clustered mode", () => {
       clustered: true,
       skipSemanticGrounding: true,
       llmCall: (async (params) => {
+        prompts.push(params.prompt);
+        if (params.prompt.includes("Gap-Targeted Second Pass")) {
+          gapCalls += 1;
+          gapPrompt = params.prompt;
+          return llmResult([
+            makePattern({
+              id: "gap-session-pattern",
+              title: "Gap Recovered Session Registry Pattern",
+            }),
+          ]);
+        }
+        if (params.prompt.includes("src/auth/login.ts")) {
+          return llmResult([
+            makePattern({
+              id: "bad-cite",
+              citations: [
+                {
+                  filePath: "src/auth/missing.ts",
+                  startLine: 1,
+                  endLine: 5,
+                  verbatimSnippet: "nonexistent code snippet in missing file",
+                },
+              ],
+            }),
+          ]);
+        }
+        return llmResult([makeBillingPattern()]);
+      }) as FakeLlm,
+    });
+
+    expect(gapCalls).toBe(1);
+    expect(prompts).toHaveLength(4);
+    expect(gapPrompt).toContain("Guarded Card Charge With Append-Only Ledger");
+    expect(gapPrompt).toContain("- src/auth/login.ts");
+    expect(gapPrompt).toContain("- src/auth/session.ts");
+    expect(gapPrompt).toContain("- src/auth/tokens.ts");
+    expect(result.groundedPatterns.map((p) => p.id).sort()).toEqual([
+      "gap-session-pattern",
+      "guarded-card-charge",
+    ]);
+    expect(result.totalCandidatesExtracted).toBe(4);
+    expect(result.groundingFailures).toBe(2);
+    expect(result.clusters).toEqual([
+      {
+        name: "src/auth",
+        files: 3,
+        candidates: 3,
+        grounded: 1,
+        dropped: 2,
+        gapPass: { attempted: true, newCandidates: 1, newGrounded: 1, stillZero: false },
+      },
+      {
+        name: "src/billing",
+        files: 3,
+        candidates: 1,
+        grounded: 1,
+        dropped: 0,
+        gapPass: { attempted: false, newCandidates: 0, newGrounded: 0, stillZero: false },
+      },
+    ]);
+  });
+
+  it("dedupes across clusters and attributes grounded counts to the winning cluster", async () => {
+    let gapCalls = 0;
+    const result = await minePatterns({
+      bundle: makeBundle(TWO_CLUSTER_PATHS),
+      analysisRoot: fixtureDir,
+      modelId: "codex:fake",
+      budget: new BudgetLedger(10),
+      clustered: true,
+      skipSemanticGrounding: true,
+      llmCall: (async (params) => {
+        if (params.prompt.includes("Gap-Targeted Second Pass")) {
+          gapCalls += 1;
+          return llmResult([makePattern({})]);
+        }
         if (params.prompt.includes("src/auth/login.ts")) return llmResult([makePattern({})]);
         // Same normalized title + category as the auth pattern, but 2 citations.
         return llmResult([
@@ -359,11 +472,27 @@ describe("minePatterns clustered mode", () => {
       }) as FakeLlm,
     });
 
+    expect(gapCalls).toBe(1);
     expect(result.groundedPatterns).toHaveLength(1);
     expect(result.groundedPatterns[0]?.id).toBe("billing-session-variant");
+    expect(result.totalCandidatesExtracted).toBe(3);
     expect(result.clusters).toEqual([
-      { name: "src/auth", files: 3, candidates: 1, grounded: 0, dropped: 0 },
-      { name: "src/billing", files: 3, candidates: 1, grounded: 1, dropped: 0 },
+      {
+        name: "src/auth",
+        files: 3,
+        candidates: 2,
+        grounded: 0,
+        dropped: 0,
+        gapPass: { attempted: true, newCandidates: 1, newGrounded: 0, stillZero: true },
+      },
+      {
+        name: "src/billing",
+        files: 3,
+        candidates: 1,
+        grounded: 1,
+        dropped: 0,
+        gapPass: { attempted: false, newCandidates: 0, newGrounded: 0, stillZero: false },
+      },
     ]);
   });
 
@@ -409,10 +538,12 @@ describe("minePatterns clustered mode", () => {
       candidates: 2,
       grounded: 1,
       dropped: 1,
+      gapPass: { attempted: false, newCandidates: 0, newGrounded: 0, stillZero: false },
     });
   });
 
   it("keeps mining other clusters when one cluster fails grounding entirely", async () => {
+    let gapCalls = 0;
     const result = await minePatterns({
       bundle: makeBundle(TWO_CLUSTER_PATHS),
       analysisRoot: fixtureDir,
@@ -421,6 +552,7 @@ describe("minePatterns clustered mode", () => {
       clustered: true,
       skipSemanticGrounding: true,
       llmCall: (async (params) => {
+        if (params.prompt.includes("Gap-Targeted Second Pass")) gapCalls += 1;
         if (params.prompt.includes("src/auth/login.ts")) {
           return llmResult([
             makePattern({
@@ -440,17 +572,23 @@ describe("minePatterns clustered mode", () => {
       }) as FakeLlm,
     });
 
+    expect(gapCalls).toBe(1);
     expect(result.groundedPatterns.map((p) => p.id)).toEqual(["guarded-card-charge"]);
+    expect(result.totalCandidatesExtracted).toBe(4);
+    expect(result.groundingFailures).toBe(3);
     expect(result.clusters?.find((c) => c.name === "src/auth")).toEqual({
       name: "src/auth",
       files: 3,
-      candidates: 2,
+      candidates: 3,
       grounded: 0,
-      dropped: 2,
+      dropped: 3,
+      gapPass: { attempted: true, newCandidates: 1, newGrounded: 0, stillZero: true },
     });
   });
 
   it("throws GroundingFailureError when every cluster fails grounding", async () => {
+    let calls = 0;
+    let gapCalls = 0;
     await expect(
       minePatterns({
         bundle: makeBundle(TWO_CLUSTER_PATHS),
@@ -458,9 +596,11 @@ describe("minePatterns clustered mode", () => {
         modelId: "codex:fake",
         budget: new BudgetLedger(10),
         clustered: true,
-      skipSemanticGrounding: true,
-        llmCall: (async () =>
-          llmResult([
+        skipSemanticGrounding: true,
+        llmCall: (async (params) => {
+          calls += 1;
+          if (params.prompt.includes("Gap-Targeted Second Pass")) gapCalls += 1;
+          return llmResult([
             makePattern({
               id: "bad-cite",
               citations: [
@@ -472,9 +612,14 @@ describe("minePatterns clustered mode", () => {
                 },
               ],
             }),
-          ])) as FakeLlm,
+          ]);
+        }) as FakeLlm,
       }),
     ).rejects.toThrow(GroundingFailureError);
+    // First pass: 2 clusters x (initial + grounding repair). Gap pass: one
+    // bounded attempt per zero-yield cluster, with no repair retry.
+    expect(gapCalls).toBe(2);
+    expect(calls).toBe(6);
   });
 
   it("single-cluster clustered run matches the non-clustered result", async () => {
@@ -515,6 +660,26 @@ describe("minePatterns clustered mode", () => {
       { name: "src/auth", files: 3, candidates: 1, grounded: 1, dropped: 0 },
     ]);
   });
+
+  it("does not run a gap pass in non-clustered mode", async () => {
+    const prompts: string[] = [];
+    const result = await minePatterns({
+      bundle: makeBundle(TWO_CLUSTER_PATHS),
+      analysisRoot: fixtureDir,
+      modelId: "codex:fake",
+      budget: new BudgetLedger(10),
+      skipSemanticGrounding: true,
+      llmCall: (async (params) => {
+        prompts.push(params.prompt);
+        return llmResult([makePattern({})]);
+      }) as FakeLlm,
+    });
+
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0]).not.toContain("Gap-Targeted Second Pass");
+    expect(result.clusters).toBeUndefined();
+    expect(result.groundedPatterns.map((p) => p.id)).toEqual(["session-token-issuance"]);
+  });
 });
 
 describe("DistillReport clusters field", () => {
@@ -536,9 +701,24 @@ describe("DistillReport clusters field", () => {
   it("accepts a report with cluster coverage", () => {
     const parsed = DistillReportSchema.parse({
       ...baseReport(),
-      clusters: [{ name: "src/auth", files: 3, candidates: 1, grounded: 1, dropped: 0 }],
+      clusters: [
+        {
+          name: "src/auth",
+          files: 3,
+          candidates: 2,
+          grounded: 1,
+          dropped: 1,
+          gapPass: { attempted: true, newCandidates: 1, newGrounded: 1, stillZero: false },
+        },
+      ],
     });
     expect(parsed.clusters).toHaveLength(1);
+    expect(parsed.clusters?.[0]?.gapPass).toEqual({
+      attempted: true,
+      newCandidates: 1,
+      newGrounded: 1,
+      stillZero: false,
+    });
   });
 
   it("accepts a report without cluster coverage (back-compat)", () => {

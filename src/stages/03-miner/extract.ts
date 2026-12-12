@@ -1,6 +1,6 @@
 import type { SignalBundle } from "../../schemas/signal-bundle";
 import { PatternMiningOutputSchema, type CandidatePattern } from "../../schemas/pattern";
-import type { ClusterCoverage, DroppedPatternLog, SemanticGroundingNote } from "../../schemas/report";
+import type { ClusterCoverage, ClusterGapPass, DroppedPatternLog, SemanticGroundingNote } from "../../schemas/report";
 import type { BudgetLedger } from "../../core/budget";
 import type { ReasoningEffort } from "../../core/config";
 import { callStructuredLlm } from "../../core/llm";
@@ -57,7 +57,16 @@ interface BundleMiningOutcome {
   semanticNotes: SemanticGroundingNote[];
 }
 
-function buildMinerUserPrompt(bundle: SignalBundle, groundingFeedback?: string): string {
+interface BundleViewOptions {
+  gapContext?: string;
+  maxAttempts?: number;
+}
+
+function buildMinerUserPrompt(
+  bundle: SignalBundle,
+  groundingFeedback?: string,
+  gapContext?: string,
+): string {
   const userTemplate = loadPromptTemplate("miner-user.md");
 
   const filesSection = bundle.files
@@ -78,6 +87,7 @@ function buildMinerUserPrompt(bundle: SignalBundle, groundingFeedback?: string):
     maturityClassification: bundle.profile.maturity.classification,
     subpath: bundle.profile.subpath,
     groundingFeedback,
+    gapContext,
     filesSection,
     commitsSection,
   });
@@ -92,8 +102,10 @@ async function mineBundleView(
   params: MineParams,
   bundle: SignalBundle,
   systemPrompt: string,
+  options: BundleViewOptions = {},
 ): Promise<BundleMiningOutcome> {
   const invokeLlm = params.llmCall ?? callStructuredLlm;
+  const maxAttempts = options.maxAttempts ?? 2;
   let feedback: string | undefined;
   let lastDropped: DroppedPatternLog[] = [];
   let totalExtracted = 0;
@@ -102,8 +114,8 @@ async function mineBundleView(
   let lastSummary = "";
   let lastConstraints: string[] = [];
 
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const userPrompt = buildMinerUserPrompt(bundle, feedback);
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    const userPrompt = buildMinerUserPrompt(bundle, feedback, options.gapContext);
     const { object } = await invokeLlm({
       stage: "miner",
       modelId: params.modelId,
@@ -182,47 +194,125 @@ function clusterBundleView(bundle: SignalBundle, cluster: FileCluster): SignalBu
   return { ...bundle, files, totalTokens };
 }
 
+function collectGroundedPatterns(
+  outcomes: ReadonlyArray<BundleMiningOutcome | undefined>,
+): { patterns: CandidatePattern[]; clusterOf: Map<CandidatePattern, number> } {
+  const patterns: CandidatePattern[] = [];
+  const clusterOf = new Map<CandidatePattern, number>();
+  outcomes.forEach((outcome, i) => {
+    if (!outcome?.succeeded) return;
+    for (const pattern of outcome.groundedPatterns) {
+      patterns.push(pattern);
+      clusterOf.set(pattern, i);
+    }
+  });
+  return { patterns, clusterOf };
+}
+
+function countGroundedByCluster(
+  patterns: CandidatePattern[],
+  clusterOf: Map<CandidatePattern, number>,
+  clusterCount: number,
+): number[] {
+  const counts = Array.from({ length: clusterCount }, () => 0);
+  for (const pattern of patterns) {
+    const index = clusterOf.get(pattern);
+    if (index !== undefined) counts[index] = (counts[index] ?? 0) + 1;
+  }
+  return counts;
+}
+
+function buildGapContext(cluster: FileCluster, otherTitles: string[]): string {
+  return [
+    `Cluster: ${cluster.name}`,
+    "",
+    "Cluster files:",
+    ...cluster.files.map((file) => `- ${file.path}`),
+    "",
+    "Patterns already found in other clusters:",
+    ...(otherTitles.length > 0 ? otherTitles.map((title) => `- ${title}`) : ["- None"]),
+  ].join("\n");
+}
+
 async function mineClustered(
   params: MineParams,
   clusters: FileCluster[],
   systemPrompt: string,
 ): Promise<MiningResult> {
-  const outcomes: BundleMiningOutcome[] = [];
+  const firstOutcomes: BundleMiningOutcome[] = [];
   for (const cluster of clusters) {
-    outcomes.push(await mineBundleView(params, clusterBundleView(params.bundle, cluster), systemPrompt));
+    firstOutcomes.push(
+      await mineBundleView(params, clusterBundleView(params.bundle, cluster), systemPrompt),
+    );
   }
 
-  const succeeded = outcomes.filter((o) => o.succeeded);
-  if (succeeded.length === 0) {
-    const last = outcomes[outcomes.length - 1];
+  const first = collectGroundedPatterns(firstOutcomes);
+  const firstGrounded = dedupePatterns(first.patterns);
+  const firstCounts = countGroundedByCluster(firstGrounded, first.clusterOf, clusters.length);
+  const zeroYieldIndexes = clusters
+    .map((_, i) => ((firstCounts[i] ?? 0) === 0 ? i : -1))
+    .filter((i) => i >= 0);
+
+  // One bounded gap attempt per zero-yield cluster. The prompt snapshot is
+  // first-pass findings only, so later gap prompts do not drift as gap
+  // results arrive. maxAttempts=1 keeps the gap pass to a single miner call;
+  // disk and semantic grounding still run inside mineBundleView.
+  const gapOutcomes: Array<BundleMiningOutcome | undefined> = clusters.map(() => undefined);
+  for (const i of zeroYieldIndexes) {
+    const cluster = clusters[i];
+    if (!cluster) continue;
+    const otherTitles = firstGrounded
+      .filter((pattern) => first.clusterOf.get(pattern) !== i)
+      .map((pattern) => pattern.title);
+    gapOutcomes[i] = await mineBundleView(
+      params,
+      clusterBundleView(params.bundle, cluster),
+      systemPrompt,
+      { gapContext: buildGapContext(cluster, otherTitles), maxAttempts: 1 },
+    );
+  }
+
+  const gap = collectGroundedPatterns(gapOutcomes);
+  const clusterOf = new Map([...first.clusterOf.entries(), ...gap.clusterOf.entries()]);
+  const groundedPatterns = dedupePatterns([...first.patterns, ...gap.patterns]);
+  const finalCounts = countGroundedByCluster(groundedPatterns, clusterOf, clusters.length);
+
+  const allOutcomes = [
+    ...firstOutcomes,
+    ...gapOutcomes.filter((outcome): outcome is BundleMiningOutcome => outcome !== undefined),
+  ];
+  if (groundedPatterns.length === 0) {
+    const last = allOutcomes[allOutcomes.length - 1];
     throw new GroundingFailureError(
       `Grounding failed on retry (${last?.lastDroppedCount ?? 0} patterns dropped).`,
     );
   }
 
-  const preDedupe: CandidatePattern[] = [];
-  const clusterOf = new Map<CandidatePattern, number>();
-  outcomes.forEach((outcome, i) => {
-    if (!outcome.succeeded) return;
-    for (const pattern of outcome.groundedPatterns) {
-      preDedupe.push(pattern);
-      clusterOf.set(pattern, i);
-    }
-  });
-  const groundedPatterns = dedupePatterns(preDedupe);
-
   const coverage: ClusterCoverage[] = clusters.map((cluster, i) => {
-    const outcome = outcomes[i];
+    const firstOutcome = firstOutcomes[i];
+    const gapOutcome = gapOutcomes[i];
+    const attempted = gapOutcome !== undefined;
+    const finalGrounded = finalCounts[i] ?? 0;
+    const gapPass: ClusterGapPass = {
+      attempted,
+      newCandidates: gapOutcome?.totalExtracted ?? 0,
+      newGrounded: attempted
+        ? groundedPatterns.filter((pattern) => gap.clusterOf.get(pattern) === i).length
+        : 0,
+      stillZero: attempted && finalGrounded === 0,
+    };
     return {
       name: cluster.name,
       files: cluster.files.length,
-      candidates: outcome?.totalExtracted ?? 0,
-      grounded: groundedPatterns.filter((p) => clusterOf.get(p) === i).length,
-      dropped: outcome?.dropped.length ?? 0,
+      candidates: (firstOutcome?.totalExtracted ?? 0) + (gapOutcome?.totalExtracted ?? 0),
+      grounded: finalGrounded,
+      dropped: (firstOutcome?.dropped.length ?? 0) + (gapOutcome?.dropped.length ?? 0),
+      gapPass,
     };
   });
 
-  const first = succeeded[0];
+  const succeeded = allOutcomes.filter((outcome) => outcome.succeeded);
+  const firstSucceeded = succeeded[0];
   const constraints: string[] = [];
   for (const outcome of succeeded) {
     for (const constraint of outcome.operatingConstraints) {
@@ -231,14 +321,14 @@ async function mineClustered(
   }
 
   return {
-    repoDomainSummary: first?.repoDomainSummary ?? "",
+    repoDomainSummary: firstSucceeded?.repoDomainSummary ?? "",
     operatingConstraints: constraints,
     groundedPatterns,
-    totalCandidatesExtracted: outcomes.reduce((sum, o) => sum + o.totalExtracted, 0),
-    groundingFailures: outcomes.reduce((sum, o) => sum + o.groundingFailures, 0),
-    droppedByGrounder: outcomes.flatMap((o) => o.dropped),
-    droppedBySemanticGrounder: outcomes.flatMap((o) => o.semanticDropped),
-    semanticGroundingNotes: outcomes.flatMap((o) => o.semanticNotes),
+    totalCandidatesExtracted: allOutcomes.reduce((sum, outcome) => sum + outcome.totalExtracted, 0),
+    groundingFailures: allOutcomes.reduce((sum, outcome) => sum + outcome.groundingFailures, 0),
+    droppedByGrounder: allOutcomes.flatMap((outcome) => outcome.dropped),
+    droppedBySemanticGrounder: allOutcomes.flatMap((outcome) => outcome.semanticDropped),
+    semanticGroundingNotes: allOutcomes.flatMap((outcome) => outcome.semanticNotes),
     semanticGroundingSkipped: params.skipSemanticGrounding ?? false,
     clusters: coverage,
   };
