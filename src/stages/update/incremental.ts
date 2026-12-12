@@ -507,6 +507,7 @@ export async function applyIncrementalDecisions(params: {
         budget: params.budget,
         minNovelty: params.minNovelty,
         groundingVerified: true,
+        analysisRoot: params.analysisRoot,
       });
       verifiedAdditions = novelty.kept;
       updateDropped.push(...novelty.dropped);

@@ -68,7 +68,10 @@ describe("Novelty Gate prompt calibration", () => {
   it("renders novelty-judge.md with Strict Novelty Calibration and Penalty Rule", () => {
     const rendered = renderTemplate(loadPromptTemplate("novelty-judge.md"), {
       problemStatement: "Concurrent float64 setting update",
-      blindBaseline: "Use atomic.Uint64 with math.Float64bits",
+      blindBaselines: "Use atomic.Uint64 with math.Float64bits",
+      citedExcerpts: "--- store.go:1-3 ---\natomic store",
+      adversarialCase: "Atomic bit-casting is the standard Go idiom.",
+      adversaryStrength: "5",
       title: "Atomic float reset",
       category: "concurrency",
       naiveApproach: "Mutex",

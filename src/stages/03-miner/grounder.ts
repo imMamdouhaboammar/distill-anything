@@ -151,6 +151,38 @@ function verifyCitation(
   };
 }
 
+/**
+ * Reads a citation's line range from disk under the same path-safety checks
+ * as verifyCitation (containment on both the lexical and physical path,
+ * regular files only). Returns undefined on any failure so callers can fall
+ * back to the already-verified verbatim snippet.
+ */
+export function readCitationExcerpt(citation: EvidenceCitation, analysisRoot: string): string | undefined {
+  const root = resolve(analysisRoot);
+  const normalizedRoot = root.endsWith(sep) ? root : `${root}${sep}`;
+  const targetPath = resolve(root, citation.filePath);
+  if (targetPath !== root && !targetPath.startsWith(normalizedRoot)) {
+    return undefined;
+  }
+  try {
+    const physicalRoot = realpathSync(root);
+    const physicalTarget = realpathSync(targetPath);
+    const physicalPrefix = physicalRoot.endsWith(sep) ? physicalRoot : `${physicalRoot}${sep}`;
+    if (!physicalTarget.startsWith(physicalPrefix) || !statSync(physicalTarget).isFile()) {
+      return undefined;
+    }
+    const fileLines = normalizeLines(readFileSync(physicalTarget, "utf8"));
+    const startIdx = Math.max(0, citation.startLine - 1);
+    const endIdx = Math.min(fileLines.length, citation.endLine);
+    if (startIdx >= endIdx) {
+      return undefined;
+    }
+    return fileLines.slice(startIdx, endIdx).join("\n");
+  } catch {
+    return undefined;
+  }
+}
+
 /** Verifies every candidate pattern's citations against files on disk. */
 export function groundCandidatePatterns(
   patterns: CandidatePattern[],

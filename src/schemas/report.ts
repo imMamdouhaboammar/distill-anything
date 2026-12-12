@@ -1,8 +1,9 @@
 import { z } from "zod";
+import { NoveltyDetailSchema } from "./novelty";
 import { RepoProfileSchema } from "./repo-profile";
 
 export const StageCostSchema = z.object({
-  stage: z.enum(["miner", "novelty_baseline", "novelty_judge", "merge_synthesizer", "incremental_updater"]),
+  stage: z.enum(["miner", "novelty_baseline", "novelty_adversary", "novelty_judge", "merge_synthesizer", "incremental_updater"]),
   model: z.string(),
   inputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
@@ -17,6 +18,7 @@ export const DroppedPatternLogSchema = z.object({
   stage: z.enum(["grounder", "novelty_gate", "merge_overflow"]),
   reason: z.string(),
   noveltyScore: z.number().int().min(1).max(5).optional(),
+  noveltyDetail: NoveltyDetailSchema.optional(),
 });
 
 export const PartialOverlapPatternLogSchema = z.object({

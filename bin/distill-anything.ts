@@ -630,6 +630,7 @@ async function runNoveltyFilter(params: {
   mined: MiningResult;
   primaryLanguage: string;
   groundingMode: GroundingMode;
+  analysisRoot: string | undefined;
   options: Extract<CliOptions, { mode: "repo" | "from-findings" }>;
   exec: ExecutionConfig;
   budget: BudgetLedger;
@@ -658,6 +659,7 @@ async function runNoveltyFilter(params: {
     budget: params.budget,
     minNovelty: params.options.minNovelty,
     groundingVerified: params.groundingMode === "verified_disk",
+    ...(params.analysisRoot ? { analysisRoot: params.analysisRoot } : {}),
   });
   return {
     kept: novelty.kept,
@@ -878,6 +880,7 @@ async function handleDistillMode(
       mined: stage.mined,
       primaryLanguage: stage.profile.primaryLanguage,
       groundingMode: stage.groundingMode,
+      analysisRoot: stage.ingest?.analysisRoot,
       options,
       exec,
       budget,

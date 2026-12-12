@@ -12,6 +12,7 @@ import mergeSynthesizer from "../../prompts/merge-synthesizer.md" with { type: "
 import minerSystem from "../../prompts/miner-system.md" with { type: "text" };
 import minerUser from "../../prompts/miner-user.md" with { type: "text" };
 import noveltyBaseline from "../../prompts/novelty-baseline.md" with { type: "text" };
+import noveltyAdversary from "../../prompts/novelty-adversary.md" with { type: "text" };
 import noveltyJudge from "../../prompts/novelty-judge.md" with { type: "text" };
 
 import cppGrammar from "../../grammars/tree-sitter-cpp.wasm" with { type: "file" };
@@ -30,6 +31,7 @@ export const EMBEDDED_PROMPTS: Record<string, string> = {
   "miner-system.md": minerSystem,
   "miner-user.md": minerUser,
   "novelty-baseline.md": noveltyBaseline,
+  "novelty-adversary.md": noveltyAdversary,
   "novelty-judge.md": noveltyJudge,
 };
 

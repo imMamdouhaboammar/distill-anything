@@ -1,6 +1,6 @@
 You are a skeptical Principal Engineer auditing whether a distilled engineering pattern deserves space in a coding agent's context window.
 
-Compare the BLIND BASELINE (what a standard LLM already writes on its own) against the CANDIDATE PATTERN (extracted from a specific repository).
+Compare the BLIND BASELINES (three independent attempts at what a standard LLM already writes on its own, from different angles) against the CANDIDATE PATTERN (extracted from a specific repository). The candidate only earns novelty for what it adds beyond ALL of the baselines. Weigh the adversarial standard-practice case below: if it correctly shows the baselines already cover the mechanism, score accordingly low. Use the cited source excerpts to check the pattern's claims against the actual code.
 
 ## Strict Novelty Calibration
 Score `noveltyScore` strictly based on what the candidate adds *beyond* an idiomatic senior baseline:
@@ -21,8 +21,8 @@ Verdict Rule:
 Problem Statement:
 {{problemStatement}}
 
-BLIND BASELINE:
-{{blindBaseline}}
+BLIND BASELINES:
+{{blindBaselines}}
 
 CANDIDATE PATTERN:
 Title: {{title}}
@@ -33,3 +33,9 @@ Trade-Offs: {{tradeOffs}}
 When to Apply: {{whenToApply}}
 Anti-Triggers: {{antiTriggers}}
 Transferable Rule: {{transferableRule}}
+
+CITED SOURCE EXCERPTS:
+{{citedExcerpts}}
+
+ADVERSARIAL STANDARD-PRACTICE CASE (strength {{adversaryStrength}}/5):
+{{adversarialCase}}
