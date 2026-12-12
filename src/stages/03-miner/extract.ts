@@ -1,12 +1,13 @@
 import { z } from "zod";
-import type { SignalBundle } from "../../schemas/signal-bundle";
+import type { ExecutionCorridor, SignalBundle } from "../../schemas/signal-bundle";
 import { CandidatePatternSchema, PatternMiningOutputSchema, TestPatternMiningOutputSchema, type CandidatePattern } from "../../schemas/pattern";
-import type { ClusterCoverage, ClusterGapPass, DroppedPatternLog, DrillDownReport, SemanticGroundingNote } from "../../schemas/report";
+import type { ClusterCoverage, ClusterGapPass, CorridorSummary, DroppedPatternLog, DrillDownReport, SemanticGroundingNote } from "../../schemas/report";
 import { BudgetExceededError, type BudgetLedger } from "../../core/budget";
 import type { ReasoningEffort } from "../../core/config";
 import { callStructuredLlm } from "../../core/llm";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { formatCommitBlock } from "../02-signals/git-miner";
+import { formatCorridorBlock, summarizeCorridors } from "../02-signals/corridors";
 import { dedupePatterns, normalizedTitleKey, partitionCoreFiles, type FileCluster } from "./cluster";
 import type { DiscoveredFile } from "../01-ingest";
 import { runDrillDown } from "./drilldown";
@@ -42,6 +43,8 @@ export interface MiningResult {
   clusters?: ClusterCoverage[];
   /** Drill-down fetch accounting; present only when drill-down ran. */
   drillDown?: DrillDownReport;
+  /** Execution corridors presented to the miner, when the bundle carried any. */
+  corridors?: CorridorSummary[];
 }
 
 interface MineParams {
@@ -87,11 +90,18 @@ const GapMiningOutputSchema = PatternMiningOutputSchema.extend({
   patterns: z.array(CandidatePatternSchema).max(12),
 });
 
+/** Renders the corridors visible to one bundle view; empty when none. */
+function renderCorridorsSection(corridors: ExecutionCorridor[]): string | undefined {
+  if (corridors.length === 0) return undefined;
+  return corridors.map((corridor, i) => formatCorridorBlock(corridor, i + 1)).join("\n\n");
+}
+
 function buildMinerUserPrompt(
   bundle: SignalBundle,
   groundingFeedback?: string,
   gapContext?: string,
   drillDownSection?: string,
+  corridorsSection?: string,
 ): string {
   const userTemplate = loadPromptTemplate("miner-user.md");
 
@@ -115,6 +125,7 @@ function buildMinerUserPrompt(
     groundingFeedback,
     gapContext,
     filesSection,
+    corridorsSection,
     drillDownSection,
     commitsSection,
   });
@@ -142,7 +153,21 @@ async function mineBundleView(
   let lastConstraints: string[] = [];
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    const userPrompt = buildMinerUserPrompt(bundle, feedback, options.gapContext, params.drillDownSection);
+    // Cluster views see only corridors touching their files; the full
+    // bundle view sees every corridor (hops may run through unselected
+    // files whose signatures the trace still carries).
+    const viewPaths = new Set(bundle.files.map((f) => f.path));
+    const visibleCorridors = (bundle.corridors ?? []).filter(
+      (corridor) =>
+        bundle === params.bundle || corridor.hops.some((hop) => viewPaths.has(hop.file)),
+    );
+    const userPrompt = buildMinerUserPrompt(
+      bundle,
+      feedback,
+      options.gapContext,
+      params.drillDownSection,
+      renderCorridorsSection(visibleCorridors),
+    );
     const { object } = await invokeLlm({
       stage: "miner",
       modelId: params.modelId,
@@ -639,7 +664,11 @@ async function mineSourcePatterns(params: MineParams): Promise<MiningResult> {
     }
   }
   const result = await minePatternsInner(params);
-  return drillDownReport ? { ...result, drillDown: drillDownReport } : result;
+  const withDrillDown = drillDownReport ? { ...result, drillDown: drillDownReport } : result;
+  const corridors = params.bundle.corridors ?? [];
+  return corridors.length > 0
+    ? { ...withDrillDown, corridors: summarizeCorridors(corridors) }
+    : withDrillDown;
 }
 
 async function minePatternsInner(params: MineParams): Promise<MiningResult> {

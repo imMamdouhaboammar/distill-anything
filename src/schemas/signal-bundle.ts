@@ -38,11 +38,43 @@ export const SignalCommitSchema = z.object({
   diff: z.string(),
 });
 
+export const CorridorViaSchema = z.enum([
+  "package_export",
+  "cli",
+  "entry_file",
+  "http_route",
+  "integration_test",
+]);
+
+export const CorridorHopSchema = z.object({
+  file: z.string(),
+  line: z.number().int().positive(),
+  symbol: z.string(),
+  kind: z.enum(["fn", "method"]),
+  signature: z.string(),
+});
+
+export const CorridorEntrypointSchema = CorridorHopSchema.extend({
+  via: CorridorViaSchema,
+});
+
+/** Ordered entrypoint -> leaf call trace through the symbol call graph. */
+export const ExecutionCorridorSchema = z.object({
+  entrypoint: CorridorEntrypointSchema,
+  hops: z.array(CorridorHopSchema).min(2),
+  filesTouched: z.array(z.string()),
+  /** Summed control-flow + craft nodes across hops; drives ranking. */
+  complexity: z.number().int().nonnegative(),
+  tokenCount: z.number().int().nonnegative(),
+});
+
 export const SignalBundleSchema = z.object({
   profile: RepoProfileSchema,
   totalTokens: z.number().int().nonnegative(),
   files: z.array(SignalFileSchema),
   commits: z.array(SignalCommitSchema),
+  /** Execution corridors traced from entrypoints; omitted when none qualify. */
+  corridors: z.array(ExecutionCorridorSchema).optional(),
   /** Compact repo map for drill-down fetch requests; present only with --drill-down. */
   skeleton: z
     .object({
@@ -69,6 +101,10 @@ export const SignalBundleSchema = z.object({
 export type SignalFile = z.infer<typeof SignalFileSchema>;
 export type ScoreBreakdown = z.infer<typeof ScoreBreakdownSchema>;
 export type SignalCommit = z.infer<typeof SignalCommitSchema>;
+export type CorridorVia = z.infer<typeof CorridorViaSchema>;
+export type CorridorHop = z.infer<typeof CorridorHopSchema>;
+export type CorridorEntrypoint = z.infer<typeof CorridorEntrypointSchema>;
+export type ExecutionCorridor = z.infer<typeof ExecutionCorridorSchema>;
 export type SignalBundle = z.infer<typeof SignalBundleSchema>;
 export type RepoSkeleton = NonNullable<SignalBundle["skeleton"]>;
 export type SkeletonFile = RepoSkeleton["files"][number];

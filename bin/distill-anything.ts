@@ -748,6 +748,9 @@ function writeDistillReport(params: {
   if (params.mined.drillDown) {
     report.drillDown = params.mined.drillDown;
   }
+  if (params.mined.corridors && params.mined.corridors.length > 0) {
+    report.corridors = params.mined.corridors;
+  }
   const keptNoveltyAudits = collectKeptNoveltyAudits(params.keptPatterns ?? []);
   if (keptNoveltyAudits.length > 0) report.keptNoveltyAudits = keptNoveltyAudits;
   const patternEvolution = collectPatternEvolutionEntries(params.keptPatterns ?? []);
