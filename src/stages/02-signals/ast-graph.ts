@@ -61,6 +61,36 @@ async function getLanguage(lang: string): Promise<Parser.Language | null> {
   return loaded;
 }
 
+/**
+ * Parses one code text with the Stage 2 tree-sitter setup and hands the
+ * root node to `fn` synchronously (the WASM tree is freed on return, so
+ * `fn` must not retain node references). Returns null when the language
+ * has no grammar or parsing fails. Shared with the Stage 4 structural
+ * pre-filter so grammar resolution lives in exactly one place.
+ */
+export async function parseSourceCode<T>(
+  code: string,
+  language: string,
+  fn: (root: SyntaxNode) => T,
+): Promise<T | null> {
+  const lang = await getLanguage(language);
+  if (!lang) return null;
+  await ensureParserInit();
+  const parser = new Parser();
+  try {
+    parser.setLanguage(lang);
+    const tree = parser.parse(code);
+    if (!tree) return null;
+    try {
+      return fn(tree.rootNode);
+    } finally {
+      tree.delete();
+    }
+  } finally {
+    parser.delete();
+  }
+}
+
 const CRAFT_KEYWORDS: Record<string, RegExp> = {
   rust: /\b(unsafe|macro_rules!|Pin|Unpin|Send|Sync|Atomic[A-Z]\w*|Mutex|RwLock|Arc|NonNull|ManuallyDrop)\b/g,
   typescript: /\b(Proxy|Worker|SharedArrayBuffer|AbortController|WeakMap|WeakRef|FinalizationRegistry|extends Error)\b/g,

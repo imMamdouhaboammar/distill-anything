@@ -14,6 +14,11 @@ import type { ReasoningEffort } from "../../core/config";
 import { callStructuredLlm } from "../../core/llm";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { formatEvolutionForPrompt } from "../02-signals/git-evolution";
+import {
+  computeStructuralPrefilter,
+  STRUCTURAL_REJECT_THRESHOLD,
+  type StructuralPrefilterResult,
+} from "./ast-skeleton";
 import { BASELINE_FRAMINGS, generateBlindBaseline, type BlindBaseline } from "./baseline";
 import { proveBreakageCase, type BreakageProverLlm, type EdgeCaseTestEvidence } from "./breakage-prover";
 
@@ -140,6 +145,26 @@ function buildCitedExcerpts(pattern: CandidatePattern): string {
     .join("\n\n");
 }
 
+function structuralEvidenceLine(prefilter: StructuralPrefilterResult): string {
+  return (
+    `Structural skeleton similarity vs the closest baseline sketch: ${prefilter.similarity.toFixed(2)} ` +
+    `(1.00 = identical code structure after stripping names and comments; ` +
+    `${STRUCTURAL_REJECT_THRESHOLD.toFixed(2)}+ is rejected deterministically before judging). ` +
+    `Treat this as one evidence input about structural overlap, not as a novelty score.`
+  );
+}
+
+type EvaluationOutcome =
+  | { pattern: CandidatePattern; rejected: StructuralPrefilterResult }
+  | {
+      pattern: CandidatePattern;
+      blindBaselines: string;
+      audit: NoveltyJudgeOutput;
+      detail: NoveltyDetail | undefined;
+      prefilter: StructuralPrefilterResult | undefined;
+      evolution: PatternEvolution | undefined;
+    };
+
 function patternPromptVars(pattern: CandidatePattern): Record<string, string> {
   return {
     problemStatement: pattern.problemStatement,
@@ -154,7 +179,11 @@ function patternPromptVars(pattern: CandidatePattern): Record<string, string> {
   };
 }
 
-/** Runs Stage 4 Blind Baselines + Adversarial Pass + Head-to-Head Judge with concurrency limit 4. */
+/**
+ * Runs Stage 4: blind baselines, the deterministic AST structural
+ * pre-filter (near-identical baseline sketches reject before judging),
+ * then the adversarial pass + head-to-head judge with concurrency limit 4.
+ */
 export async function runNoveltyGate(params: {
   patterns: CandidatePattern[];
   primaryLanguage: string;
@@ -179,9 +208,10 @@ export async function runNoveltyGate(params: {
   const adversaryTemplate = loadPromptTemplate("novelty-adversary.md");
   const minNovelty = params.minNovelty ?? 3;
 
-  const evaluations = await runWithConcurrency(params.patterns, 4, async (pattern) => {
+  const evaluations = await runWithConcurrency(params.patterns, 4, async (pattern): Promise<EvaluationOutcome> => {
     const evolution = params.evolutionByPatternId?.get(pattern.id);
     const gitEvolution = evolution ? formatEvolutionForPrompt(evolution) : undefined;
+    const citedCode = pattern.citations.map((c) => c.verbatimSnippet).join("\n");
     if (!params.thorough) {
       const blindBaseline = await evaluate.baseline({
         primaryLanguage: params.primaryLanguage,
@@ -191,17 +221,31 @@ export async function runNoveltyGate(params: {
         codexPath: params.codexPath,
         budget: params.budget,
       });
+      const prefilter = await computeStructuralPrefilter({
+        baselineTexts: [blindBaseline],
+        citedCode,
+        language: params.primaryLanguage,
+      });
+      if (prefilter?.verdict === "rejected") {
+        return { pattern, rejected: prefilter };
+      }
       const { object: audit } = await evaluate.score({
         stage: "novelty_judge",
         modelId: params.judgeModelId,
         reasoningEffort: params.judgeReasoningEffort,
         codexPath: params.codexPath,
-        prompt: renderTemplate(judgeTemplate, { ...patternPromptVars(pattern), minNovelty: String(minNovelty), blindBaseline, gitEvolution }),
+        prompt: renderTemplate(judgeTemplate, {
+          ...patternPromptVars(pattern),
+          minNovelty: String(minNovelty),
+          blindBaseline,
+          gitEvolution,
+          ...(prefilter ? { structuralEvidence: structuralEvidenceLine(prefilter) } : {}),
+        }),
         schema: NoveltyJudgeOutputSchema,
         maxOutputTokens: 500,
         budget: params.budget,
       });
-      return { pattern, blindBaselines: blindBaseline, audit, detail: undefined, evolution };
+      return { pattern, blindBaselines: blindBaseline, audit, detail: undefined, prefilter, evolution };
     }
     const baselines: BlindBaseline[] = [];
     for (const framing of BASELINE_FRAMINGS) {
@@ -215,6 +259,15 @@ export async function runNoveltyGate(params: {
         framing,
       });
       baselines.push({ framing, text });
+    }
+
+    const prefilter = await computeStructuralPrefilter({
+      baselineTexts: baselines.map((b) => b.text),
+      citedCode,
+      language: params.primaryLanguage,
+    });
+    if (prefilter?.verdict === "rejected") {
+      return { pattern, rejected: prefilter };
     }
 
     const blindBaselines = formatBaselines(baselines);
@@ -237,6 +290,7 @@ export async function runNoveltyGate(params: {
       minNovelty: String(minNovelty),
       adversarialCase: adversary.standardPracticeCase,
       adversaryStrength: String(adversary.strength),
+      ...(prefilter ? { structuralEvidence: structuralEvidenceLine(prefilter) } : {}),
     });
 
     const samples: NoveltyJudgeOutput[] = [];
@@ -255,7 +309,7 @@ export async function runNoveltyGate(params: {
     }
 
     const { audit, detail } = aggregateJudgeScores(samples, adversary.strength, baselines.length);
-    return { pattern, blindBaselines, audit, detail, evolution };
+    return { pattern, blindBaselines, audit, detail, prefilter, evolution };
   });
 
   const kept: VerifiedPattern[] = [];
@@ -263,6 +317,19 @@ export async function runNoveltyGate(params: {
   let breakageProofSkipped = true;
 
   for (const ev of evaluations) {
+    if ("rejected" in ev) {
+      dropped.push({
+        patternId: ev.pattern.id,
+        title: ev.pattern.title,
+        stage: "structural_equivalence",
+        reason:
+          `Baseline sketch is structurally equivalent to the cited code ` +
+          `(skeleton similarity ${ev.rejected.similarity.toFixed(2)} >= ${STRUCTURAL_REJECT_THRESHOLD.toFixed(2)}); ` +
+          `rejected before judging.`,
+        structuralPrefilter: ev.rejected,
+      });
+      continue;
+    }
     const keep = passesNoveltyThreshold(ev.audit, minNovelty);
     // The deterministic gate governs: normalize the recorded verdict so the audit trail agrees with the threshold decision.
     const audit: NoveltyJudgeOutput = { ...ev.audit, verdict: keep ? "keep" : "drop" };
@@ -275,6 +342,7 @@ export async function runNoveltyGate(params: {
         noveltyScore: audit.noveltyScore,
         ...(ev.detail ? { noveltyDetail: ev.detail } : {}),
         ...(ev.evolution ? { evolution: ev.evolution } : {}),
+        ...(ev.prefilter ? { structuralPrefilter: ev.prefilter } : {}),
       });
       continue;
     }
@@ -303,6 +371,7 @@ export async function runNoveltyGate(params: {
           reason: proof.reason,
           noveltyScore: audit.noveltyScore,
           ...(ev.detail ? { noveltyDetail: ev.detail } : {}),
+          ...(ev.prefilter ? { structuralPrefilter: ev.prefilter } : {}),
         });
         continue;
       }
@@ -318,6 +387,7 @@ export async function runNoveltyGate(params: {
         status: "evaluated",
         ...(ev.detail ? { noveltyDetail: ev.detail } : {}),
         ...(breakageCase ? { breakageCase } : {}),
+        ...(ev.prefilter ? { structuralPrefilter: ev.prefilter } : {}),
       },
       ...(ev.evolution ? { evolution: ev.evolution } : {}),
     });

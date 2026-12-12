@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { PatternEvolutionEntrySchema, PatternEvolutionSchema, type PatternEvolutionEntry } from "./git-evolution";
 import { BreakageCaseSchema } from "./breakage-proof";
-import { NoveltyDetailSchema, NoveltyJudgeOutputSchema, type VerifiedPattern } from "./novelty";
+import { NoveltyDetailSchema, NoveltyJudgeOutputSchema, StructuralPrefilterSchema, type VerifiedPattern } from "./novelty";
 import { RepoProfileSchema } from "./repo-profile";
 
 export const StageCostSchema = z.object({
@@ -17,12 +17,13 @@ export const StageCostSchema = z.object({
 export const DroppedPatternLogSchema = z.object({
   patternId: z.string(),
   title: z.string(),
-  stage: z.enum(["grounder", "semantic_grounding", "novelty_gate", "breakage_proof", "merge_overflow", "eval_gate"]),
+  stage: z.enum(["grounder", "semantic_grounding", "structural_equivalence", "novelty_gate", "breakage_proof", "merge_overflow", "eval_gate"]),
   reason: z.string(),
   noveltyScore: z.number().int().min(1).max(5).optional(),
   noveltyDetail: NoveltyDetailSchema.optional(),
   /** Cited-file git evolution evidence, when history was available. */
   evolution: PatternEvolutionSchema.optional(),
+  structuralPrefilter: StructuralPrefilterSchema.optional(),
 });
 
 export const EvalGateResultSchema = z.object({
@@ -116,16 +117,18 @@ export const KeptNoveltyAuditSchema = z.object({
   audit: NoveltyJudgeOutputSchema.extend({
     noveltyDetail: NoveltyDetailSchema.optional(),
     breakageCase: BreakageCaseSchema.optional(),
+    structuralPrefilter: StructuralPrefilterSchema.optional(),
   }),
 });
 export function collectKeptNoveltyAudits(patterns: VerifiedPattern[]): z.infer<typeof KeptNoveltyAuditSchema>[] {
-  return patterns.flatMap(({ pattern, audit }) => audit.status !== "skipped" && (audit.noveltyDetail || audit.breakageCase)
+  return patterns.flatMap(({ pattern, audit }) => audit.status !== "skipped" && (audit.noveltyDetail || audit.breakageCase || audit.structuralPrefilter)
     ? [{
         patternId: pattern.id,
         audit: {
           ...audit,
           ...(audit.noveltyDetail ? { noveltyDetail: audit.noveltyDetail } : {}),
           ...(audit.breakageCase ? { breakageCase: audit.breakageCase } : {}),
+          ...(audit.structuralPrefilter ? { structuralPrefilter: audit.structuralPrefilter } : {}),
         },
       }]
     : []);

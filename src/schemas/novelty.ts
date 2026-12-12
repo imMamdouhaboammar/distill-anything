@@ -42,10 +42,22 @@ export const NoveltyDetailSchema = z.object({
   aggregation: z.enum(["median", "min_disagreement"]),
 });
 
+/**
+ * Deterministic AST-skeleton pre-filter outcome (issue #189): structural
+ * similarity between the closest baseline sketch and the cited code.
+ * `rejected` patterns never reach the judge; `pass` records the evidence
+ * the judge was shown. Absent when no reliable measurement existed.
+ */
+export const StructuralPrefilterSchema = z.object({
+  similarity: z.number().min(0).max(1),
+  verdict: z.enum(["pass", "rejected"]),
+});
+
 const EvaluatedAuditSchema = NoveltyJudgeOutputSchema.extend({
   status: z.literal("evaluated").optional(),
   noveltyDetail: NoveltyDetailSchema.optional(),
   breakageCase: BreakageCaseSchema.optional(),
+  structuralPrefilter: StructuralPrefilterSchema.optional(),
 });
 const UnevaluatedAuditSchema = z.object({
   status: z.literal("skipped"),
@@ -92,4 +104,5 @@ export const VerifiedPatternSchema = z.object({
 export type NoveltyJudgeOutput = z.infer<typeof NoveltyJudgeOutputSchema>;
 export type NoveltyAdversaryOutput = z.infer<typeof NoveltyAdversaryOutputSchema>;
 export type NoveltyDetail = z.infer<typeof NoveltyDetailSchema>;
+export type StructuralPrefilter = z.infer<typeof StructuralPrefilterSchema>;
 export type VerifiedPattern = z.infer<typeof VerifiedPatternSchema>;

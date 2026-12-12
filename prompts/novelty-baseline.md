@@ -14,3 +14,6 @@ Write the simplest implementation a competent engineer would ship first: minimal
 ## Framing: Production-Hardened
 Write the version hardened for production adversity: assume partial failures, contention, and scale. Include the standard defenses a senior engineer adds under those conditions (bounds, retries with backoff, backpressure, graceful degradation) and say which failure each defense covers.
 {{/if}}
+
+## Code Sketch
+After the explanation, include a fenced code block (```{{primaryLanguage}} ... ```) with a compact code sketch of the core mechanism: the main function or class, with signatures and bodies, focused on the mechanism itself rather than imports or boilerplate. The sketch must be valid {{primaryLanguage}} code that implements the solution you described.
