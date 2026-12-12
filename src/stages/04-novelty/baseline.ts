@@ -6,6 +6,10 @@ import { countTokens } from "../../core/tokens";
 
 const MIN_BASELINE_TOKENS = 60;
 
+/** Varied angles for independent blind baselines; every framing stays blind to the pattern. */
+export type BaselineFraming = "direct" | "simplest" | "hardened";
+export const BASELINE_FRAMINGS: readonly BaselineFraming[] = ["direct", "simplest", "hardened"];
+
 export class StubBaselineError extends Error {
   constructor(tokenCount: number) {
     super(
@@ -23,12 +27,16 @@ export async function generateBlindBaseline(params: {
   judgeReasoningEffort?: ReasoningEffort | undefined;
   codexPath?: string | undefined;
   budget: BudgetLedger;
+  framing?: BaselineFraming;
   llmCall?: typeof callTextLlm;
 }): Promise<string> {
+  const framing = params.framing ?? "direct";
   const template = loadPromptTemplate("novelty-baseline.md");
   const prompt = renderTemplate(template, {
     primaryLanguage: params.primaryLanguage,
     problemStatement: params.problemStatement,
+    framingSimplest: framing === "simplest" ? "yes" : undefined,
+    framingHardened: framing === "hardened" ? "yes" : undefined,
   });
   const invoke = params.llmCall ?? callTextLlm;
 
@@ -52,4 +60,31 @@ export async function generateBlindBaseline(params: {
   }
 
   throw new StubBaselineError(0);
+}
+
+export interface BlindBaseline {
+  framing: BaselineFraming;
+  text: string;
+}
+
+/**
+ * Generates one blind baseline per framing so novelty is judged against
+ * several independent attempts instead of a single sample whose variance
+ * would become score variance.
+ */
+export async function generateBlindBaselines(params: {
+  primaryLanguage: string;
+  problemStatement: string;
+  judgeModelId: string;
+  judgeReasoningEffort?: ReasoningEffort | undefined;
+  codexPath?: string | undefined;
+  budget: BudgetLedger;
+  llmCall?: typeof callTextLlm;
+}): Promise<BlindBaseline[]> {
+  const baselines: BlindBaseline[] = [];
+  for (const framing of BASELINE_FRAMINGS) {
+    const text = await generateBlindBaseline({ ...params, framing });
+    baselines.push({ framing, text });
+  }
+  return baselines;
 }

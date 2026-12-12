@@ -26,8 +26,9 @@ function buildSkillMarkdown(params: {
   quickRulesLimit?: number;
   unverified?: boolean;
   groundingMode?: GroundingMode;
+  semanticGroundingSkipped?: boolean;
 }): string {
-  const { profile, operatingConstraints, patterns, maxCellWords, includeQuickRules, quickRulesLimit, unverified, groundingMode } = params;
+  const { profile, operatingConstraints, patterns, maxCellWords, includeQuickRules, quickRulesLimit, unverified, groundingMode, semanticGroundingSkipped } = params;
   const topCategories = Array.from(new Set(patterns.map((p) => p.pattern.category))).slice(0, 3).join(", ");
   const constraintsSummary = limitWords(operatingConstraints[0] ?? "high reliability or performance is required", 16);
 
@@ -55,6 +56,7 @@ function buildSkillMarkdown(params: {
     "",
     `- **Source**: ${formatSourceAttribution(profile.source, profile.commitSha, profile.worktreeDirty, profile.worktreeStatus === "unknown")}`,
     `- **Maturity**: \`${profile.maturity.classification}\``,
+    ...(semanticGroundingSkipped ? ["- **Semantic Grounding**: not evaluated"] : []),
     ...(groundingMode === "ungrounded_notes"
       ? ["- **Evidence**: `ungrounded_notes` (snippets not verified against disk)"]
       : []),
@@ -88,6 +90,7 @@ export function renderSkillIndex(params: {
   patterns: VerifiedPattern[];
   unverified?: boolean;
   groundingMode?: GroundingMode;
+  semanticGroundingSkipped?: boolean;
 }): { markdown: string; tokenCount: number } {
   let markdown = buildSkillMarkdown({
     ...params,

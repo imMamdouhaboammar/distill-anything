@@ -168,6 +168,8 @@ bun run distill https://github.com/example/some-repo --dry-run
 
 The `--dry-run` flag runs only Stages 1 (Ingest) and 2 (Signal Extraction), printing the `SignalBundle` statistics and estimated USD cost without making any LLM calls.
 
+For a full repository distillation, `--deep` raises the signal bundle cap to 240,000 tokens and defaults to 160 files. It cannot be combined with `--update`. The cap is not a provider context limit: leave room for prompt overhead and output, and narrow the input using `--subpath` or `--max-files` when needed. The dry-run pricing preview estimates the first miner call, not retries or later stages.
+
 **Full distillation:**
 
 ```bash
@@ -233,6 +235,8 @@ This symlinks `skills/distill-anything/` into `~/.claude/skills/distill-anything
 ---
 
 ## How the 5-Stage Pipeline Works
+
+The default novelty check uses one blind baseline and one judge call per pattern. Opt into `--thorough-novelty` for three baselines, an adversarial pass, and three judge samples (seven logical calls per pattern before retries). Calls remain budget-admitted individually; the first-miner-call dry-run estimate does not include novelty calls.
 
 ```mermaid
 ---
