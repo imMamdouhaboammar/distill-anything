@@ -46,6 +46,15 @@ export const SignalBudgetsReportSchema = z.object({
   maxFiles: z.number().int().positive(),
 });
 
+/** Outcome of the bounded second pass over a zero-yield cluster. */
+export const ClusterGapPassSchema = z.object({
+  attempted: z.boolean(),
+  newCandidates: z.number().int().nonnegative(),
+  newGrounded: z.number().int().nonnegative(),
+  stillZero: z.boolean(),
+  skippedReason: z.literal("budget").optional(),
+});
+
 /** Per-cluster mining coverage recorded when clustered mining runs. */
 export const ClusterCoverageSchema = z.object({
   name: z.string(),
@@ -53,6 +62,7 @@ export const ClusterCoverageSchema = z.object({
   candidates: z.number().int().nonnegative(),
   grounded: z.number().int().nonnegative(),
   dropped: z.number().int().nonnegative(),
+  gapPass: ClusterGapPassSchema.optional(),
 });
 
 export const UpdateHistoryEntrySchema = z.object({
@@ -116,6 +126,7 @@ export const DistillReportSchema = z.object({
 
 export type GroundingMode = z.infer<typeof GroundingModeSchema>;
 export type SignalBudgetsReport = z.infer<typeof SignalBudgetsReportSchema>;
+export type ClusterGapPass = z.infer<typeof ClusterGapPassSchema>;
 export type ClusterCoverage = z.infer<typeof ClusterCoverageSchema>;
 export type StageCost = z.infer<typeof StageCostSchema>;
 export type DroppedPatternLog = z.infer<typeof DroppedPatternLogSchema>;
