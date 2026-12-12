@@ -6,6 +6,13 @@ import { ReasoningEffortSchema } from "../core/config";
 import { ingestRepository } from "../stages/01-ingest";
 import { buildSignalBundle } from "../stages/02-signals/bundler";
 import { scanOrganization } from "../stages/org-scan/scanner";
+import {
+  aggregateTelemetry,
+  appendTelemetryEvent,
+  defaultTelemetryPath,
+  optimizeSkill,
+  readTelemetryEvents,
+} from "../telemetry/telemetry";
 import { verifySkillDirectory } from "./verify";
 
 const DryRunInputSchema = z.object({
@@ -82,6 +89,19 @@ const DistillDiscussInputSchema = z.object({
   dryRun: z.boolean().default(false),
 });
 
+const RecordPatternOutcomeInputSchema = z.object({
+  skill: z.string().min(1).describe("Skill slug the pattern belongs to"),
+  patternId: z.string().min(1).describe("Pattern id from the skill's distill-report.json"),
+  outcome: z.enum(["applied", "ignored"]).describe("applied = the pattern changed your code; ignored = you saw it and deliberately did not follow it"),
+  telemetryPath: z.string().min(1).optional().describe("Telemetry JSONL path (default: ~/.distill-anything/telemetry.jsonl)"),
+});
+
+const PatternStatsInputSchema = z.object({
+  skill: z.string().min(1).optional().describe("Restrict stats to one skill slug"),
+  skillDir: z.string().min(1).optional().describe("Skill directory; when given, adds optimization proposals and the advisory threshold recommendation"),
+  telemetryPath: z.string().min(1).optional().describe("Telemetry JSONL path (default: ~/.distill-anything/telemetry.jsonl)"),
+});
+
 export interface McpToolDefinition {
   name: string;
   description: string;
@@ -133,6 +153,16 @@ export const MCP_TOOLS: McpToolDefinition[] = [
     name: "distill_discuss",
     description: "Open a new GitHub Discussion with a distilled skill or playbook, mentioning the original repo owner(s).",
     inputSchema: toMcpInputSchema(DistillDiscussInputSchema),
+  },
+  {
+    name: "record_pattern_outcome",
+    description: "Record local-only telemetry that a surfaced pattern was applied or deliberately ignored. Ids and timestamps only; nothing leaves the machine.",
+    inputSchema: toMcpInputSchema(RecordPatternOutcomeInputSchema),
+  },
+  {
+    name: "pattern_stats",
+    description: "Aggregate local pattern telemetry (surfacing counts, application rates). With skillDir, also returns advisory optimization proposals and a threshold recommendation. Read-only; never edits skills or config.",
+    inputSchema: toMcpInputSchema(PatternStatsInputSchema),
   },
 ];
 
@@ -308,6 +338,39 @@ export async function executeMcpTool(
         if (args.category) cliArgs.push("--category", args.category);
         if (args.dryRun) cliArgs.push("--dry-run");
         result = runCliJson(cliArgs);
+        break;
+      }
+
+      case "record_pattern_outcome": {
+        const args = RecordPatternOutcomeInputSchema.parse(rawArgs ?? {});
+        const telemetryPath = args.telemetryPath ?? defaultTelemetryPath();
+        appendTelemetryEvent(telemetryPath, {
+          type: args.outcome === "applied" ? "pattern_applied" : "pattern_ignored",
+          patternId: args.patternId,
+          skill: args.skill,
+          ts: new Date().toISOString(),
+        });
+        result = { recorded: true, outcome: args.outcome, patternId: args.patternId, skill: args.skill, telemetryPath };
+        break;
+      }
+
+      case "pattern_stats": {
+        const args = PatternStatsInputSchema.parse(rawArgs ?? {});
+        const telemetryPath = args.telemetryPath ?? defaultTelemetryPath();
+        if (args.skillDir) {
+          result = optimizeSkill(args.skillDir, telemetryPath);
+        } else {
+          const { events, malformedLines } = readTelemetryEvents(telemetryPath);
+          const aggregate = aggregateTelemetry(events);
+          result = {
+            telemetryPath,
+            malformedLines,
+            totalEvents: aggregate.totalEvents,
+            totalOutcomes: aggregate.totalOutcomes,
+            patterns: args.skill ? aggregate.patterns.filter((p) => p.skill === args.skill) : aggregate.patterns,
+            skills: args.skill ? aggregate.skills.filter((s) => s.skill === args.skill) : aggregate.skills,
+          };
+        }
         break;
       }
 
