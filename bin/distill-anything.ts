@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { CommanderError } from "commander";
@@ -13,6 +14,7 @@ import { loadConfig, saveConfig, type DistillConfig, type ReasoningEffort } from
 import { InvalidModelError, MissingApiKeyError, parseModelId, validateApiKeys } from "../src/core/llm";
 import { ingestRepository, toKebabSlug, type IngestResult } from "../src/stages/01-ingest";
 import { buildSignalBundle, resolveSignalBudgets } from "../src/stages/02-signals/bundler";
+import { collectPatternEvolution } from "../src/stages/02-signals/git-evolution";
 import { GroundingFailureError, minePatterns, type MiningResult } from "../src/stages/03-miner/extract";
 import { extractPatternsFromFindings } from "../src/stages/03-miner/from-findings";
 import { runNoveltyGate } from "../src/stages/04-novelty/judge";
@@ -29,9 +31,11 @@ import {
 } from "../src/stages/publish/publisher";
 import { DiscussError, openSkillDiscussion } from "../src/stages/publish/discuss";
 import { runIncrementalUpdate } from "../src/stages/update/incremental";
+import { partitionByEvalGate, runEvalGateIfEnabled, type EvalGateOutcome } from "../src/eval/gate";
 import { skippedNoveltyAudit, type VerifiedPattern } from "../src/schemas/novelty";
+import type { PatternEvolution } from "../src/schemas/git-evolution";
 import type { RepoProfile } from "../src/schemas/repo-profile";
-import { collectKeptNoveltyAudits, type DistillReport, type DroppedPatternLog, type GroundingMode, type SignalBudgetsReport } from "../src/schemas/report";
+import { collectKeptNoveltyAudits, collectPatternEvolutionEntries, type DistillReport, type DroppedPatternLog, type EvalGateReport, type GroundingMode, type SignalBudgetsReport } from "../src/schemas/report";
 
 function buildUngroundedProfile(findingsFile: string, nameOverride?: string): RepoProfile {
   const base = basename(findingsFile, extname(findingsFile));
@@ -392,13 +396,15 @@ async function resolveExecutionConfig(
   }
 
   let savedConfig = tryLoadConfig(reporter);
+  // The judge model is also the eval gate's judge, so it must resolve and
+  // validate whenever the gate is enabled, even with --skip-novelty.
+  const usesJudgeModel =
+    options.mode !== "merge" && (!options.skipNovelty || options.evalGate !== "off");
   const needsCodex =
     (options.mode !== "merge" && options.reconfigure) ||
     !options.modelExplicit ||
     options.model.startsWith("codex:") ||
-    (options.mode !== "merge" &&
-      !options.skipNovelty &&
-      (!options.judgeModelExplicit || options.judgeModel.startsWith("codex:")));
+    (usesJudgeModel && (!options.judgeModelExplicit || options.judgeModel.startsWith("codex:")));
 
   if (needsCodex) {
     let discovery: CodexDiscoveryResult;
@@ -448,7 +454,7 @@ async function resolveExecutionConfig(
 
   try {
     const modelsToCheck =
-      options.mode === "merge" || options.skipNovelty
+      options.mode === "merge" || !usesJudgeModel
         ? [exec.effectiveModel]
         : [exec.effectiveModel, exec.effectiveJudgeModel];
     validateApiKeys(modelsToCheck);
@@ -588,6 +594,7 @@ async function runRepoIncrementalUpdate(
     minNovelty: options.minNovelty,
     skipNovelty: options.skipNovelty,
     thoroughNovelty: options.thoroughNovelty,
+    skipBreakageProof: options.noBreakageProof,
   });
 
   if (inc.status === "up_to_date") {
@@ -635,16 +642,21 @@ async function runNoveltyFilter(params: {
   exec: ExecutionConfig;
   budget: BudgetLedger;
   reporter: Reporter;
-}): Promise<{ kept: VerifiedPattern[]; dropped: DroppedPatternLog[] }> {
+  evolutionByPatternId?: ReadonlyMap<string, PatternEvolution> | undefined;
+}): Promise<{ kept: VerifiedPattern[]; dropped: DroppedPatternLog[]; breakageProofSkipped: boolean }> {
   if (params.options.skipNovelty) {
     params.reporter.warn("Skipping Stage 4 Novelty Gate (--skip-novelty). Output marked unverified.");
-    const kept = params.mined.groundedPatterns.map((p) => ({
-      pattern: p,
-      groundingVerified: params.groundingMode === "verified_disk",
-      blindBaselineSummary: "Skipped via --skip-novelty",
-      audit: skippedNoveltyAudit(),
-    }));
-    return { kept, dropped: [...params.mined.droppedByGrounder, ...params.mined.droppedBySemanticGrounder] };
+    const kept = params.mined.groundedPatterns.map((p) => {
+      const evolution = params.evolutionByPatternId?.get(p.id);
+      return {
+        pattern: p,
+        groundingVerified: params.groundingMode === "verified_disk",
+        blindBaselineSummary: "Skipped via --skip-novelty",
+        audit: skippedNoveltyAudit(),
+        ...(evolution ? { evolution } : {}),
+      };
+    });
+    return { kept, dropped: [...params.mined.droppedByGrounder, ...params.mined.droppedBySemanticGrounder], breakageProofSkipped: true };
   }
 
   params.reporter.info(
@@ -660,9 +672,14 @@ async function runNoveltyFilter(params: {
     minNovelty: params.options.minNovelty,
     groundingVerified: params.groundingMode === "verified_disk",
     thorough: params.options.thoroughNovelty,
+    evolutionByPatternId: params.evolutionByPatternId,
+    operatingConstraints: params.mined.operatingConstraints,
+    edgeCaseTests: params.mined.edgeCaseTests,
+    skipBreakageProof: params.options.noBreakageProof,
   });
   return {
     kept: novelty.kept,
+    breakageProofSkipped: novelty.breakageProofSkipped,
     dropped: [...params.mined.droppedByGrounder, ...params.mined.droppedBySemanticGrounder, ...novelty.dropped],
   };
 }
@@ -681,6 +698,8 @@ function writeDistillReport(params: {
   partialOverlapPatterns?: DistillReport["partialOverlapPatterns"];
   keptPatterns?: VerifiedPattern[];
   noveltyGateSkipped?: boolean;
+  breakageProofSkipped?: boolean;
+  evalGate?: EvalGateReport | undefined;
   signalBudgets?: SignalBudgetsReport;
 }): DistillReport {
   const report: DistillReport = {
@@ -694,6 +713,7 @@ function writeDistillReport(params: {
     minNovelty: params.minNovelty,
     noveltyGateSkipped: params.noveltyGateSkipped ?? false,
     semanticGroundingSkipped: params.mined.semanticGroundingSkipped,
+    breakageProofSkipped: params.breakageProofSkipped ?? false,
     ...(params.mined.semanticGroundingNotes.length > 0
       ? { semanticGroundingNotes: params.mined.semanticGroundingNotes }
       : {}),
@@ -713,11 +733,16 @@ function writeDistillReport(params: {
   if (params.partialOverlapPatterns && params.partialOverlapPatterns.length > 0) {
     report.partialOverlapPatterns = params.partialOverlapPatterns;
   }
+  if (params.evalGate) {
+    report.evalGate = params.evalGate;
+  }
   if (params.mined.clusters) {
     report.clusters = params.mined.clusters;
   }
   const keptNoveltyAudits = collectKeptNoveltyAudits(params.keptPatterns ?? []);
   if (keptNoveltyAudits.length > 0) report.keptNoveltyAudits = keptNoveltyAudits;
+  const patternEvolution = collectPatternEvolutionEntries(params.keptPatterns ?? []);
+  if (patternEvolution.length > 0) report.patternEvolution = patternEvolution;
   writeFileSync(join(params.outSkillDir, "distill-report.json"), JSON.stringify(report, null, 2));
   return report;
 }
@@ -827,18 +852,18 @@ async function runRepoOrFindingsMining(
   return { ingest, profile, mined, groundingMode };
 }
 
-function compileAndWriteSkill(params: {
-  outSkillDir: string;
-  providerName: string;
+function renderSkillFiles(params: {
   profile: RepoProfile;
   groundingMode: GroundingMode;
   options: Extract<CliOptions, { mode: "repo" | "from-findings" }>;
   mined: MiningResult;
   kept: VerifiedPattern[];
-  dropped: DroppedPatternLog[];
-  budget: BudgetLedger;
-  signalBudgets?: SignalBudgetsReport;
-}): DistillReport {
+}): {
+  files: Array<{ filename: string; markdown: string }>;
+  skillMd: string;
+  skillIndexTokens: number;
+  partialOverlapPatterns: DistillReport["partialOverlapPatterns"];
+} {
   const files = params.kept.map((vp, idx) => ({
     filename: `${String(idx + 1).padStart(2, "0")}-${vp.pattern.id}.md`,
     markdown: renderPatternFile(vp, params.profile.primaryLanguage).markdown,
@@ -862,6 +887,25 @@ function compileAndWriteSkill(params: {
       note: "Partial Baseline Overlap (3/5) — retained under min-novelty=3; verify value against your target model",
     }));
 
+  return { files, skillMd, skillIndexTokens, partialOverlapPatterns };
+}
+
+function compileAndWriteSkill(params: {
+  outSkillDir: string;
+  providerName: string;
+  profile: RepoProfile;
+  groundingMode: GroundingMode;
+  options: Extract<CliOptions, { mode: "repo" | "from-findings" }>;
+  mined: MiningResult;
+  kept: VerifiedPattern[];
+  dropped: DroppedPatternLog[];
+  budget: BudgetLedger;
+  evalGate?: EvalGateReport | undefined;
+  breakageProofSkipped?: boolean;
+  signalBudgets?: SignalBudgetsReport;
+}): DistillReport {
+  const { files, skillMd, skillIndexTokens, partialOverlapPatterns } = renderSkillFiles(params);
+
   return writeCompiledArtifact({
     skillDir: params.outSkillDir,
     files,
@@ -881,10 +925,56 @@ function compileAndWriteSkill(params: {
         partialOverlapPatterns,
         keptPatterns: params.kept,
         noveltyGateSkipped: params.kept.some((vp) => vp.audit.status === "skipped"),
+        ...(params.breakageProofSkipped !== undefined ? { breakageProofSkipped: params.breakageProofSkipped } : {}),
+        evalGate: params.evalGate,
         ...(params.signalBudgets ? { signalBudgets: params.signalBudgets } : {}),
       });
     },
   });
+}
+
+/**
+ * Stages the candidate skill in a temp directory so the eval runner can load
+ * it from disk, then runs the gate. The real output directory is only written
+ * after gating, so a strict all-lose outcome leaves any existing skill
+ * untouched and flows into the zero-patterns path.
+ */
+async function runStagedEvalGate(params: {
+  profile: RepoProfile;
+  groundingMode: GroundingMode;
+  options: Extract<CliOptions, { mode: "repo" | "from-findings" }>;
+  mined: MiningResult;
+  kept: VerifiedPattern[];
+  exec: ExecutionConfig;
+  budget: BudgetLedger;
+  reporter: Reporter;
+}): Promise<EvalGateOutcome | undefined> {
+  const { files, skillMd } = renderSkillFiles(params);
+  const stagingDir = mkdtempSync(join(tmpdir(), "distill-eval-gate-"));
+  try {
+    const patternsDir = join(stagingDir, "references/patterns");
+    mkdirSync(patternsDir, { recursive: true });
+    for (const file of files) writeFileSync(join(patternsDir, file.filename), file.markdown);
+    writeFileSync(join(stagingDir, "SKILL.md"), skillMd);
+    params.reporter.info(
+      `Running A/B eval gate (${params.options.evalGate}) across ${params.kept.length} patterns...`,
+    );
+    return await runEvalGateIfEnabled({
+      mode: params.options.evalGate,
+      skillDir: stagingDir,
+      skillName: params.profile.skillSlug,
+      kept: params.kept,
+      primaryLanguage: params.profile.primaryLanguage,
+      targetModelId: params.exec.effectiveModel,
+      judgeModelId: params.exec.effectiveJudgeModel,
+      targetReasoning: params.exec.effectiveReasoning,
+      judgeReasoning: params.exec.effectiveJudgeReasoning,
+      codexPath: params.exec.codexPath,
+      budget: params.budget,
+    });
+  } finally {
+    rmSync(stagingDir, { recursive: true, force: true });
+  }
 }
 
 async function handleDistillMode(
@@ -902,7 +992,16 @@ async function handleDistillMode(
     ingest = stage.ingest;
     if (stage.earlyExitCode !== undefined) return stage.earlyExitCode;
 
-    const { kept, dropped } = await runNoveltyFilter({
+    const evolutionByPatternId = ingest?.isGitRepo
+      ? collectPatternEvolution({
+          patterns: stage.mined.groundedPatterns,
+          repoRoot: ingest.repoRoot,
+          analysisRoot: ingest.analysisRoot,
+          revision: ingest.profile.commitSha,
+        })
+      : undefined;
+
+    const { kept, dropped, breakageProofSkipped } = await runNoveltyFilter({
       mined: stage.mined,
       primaryLanguage: stage.profile.primaryLanguage,
       groundingMode: stage.groundingMode,
@@ -910,13 +1009,58 @@ async function handleDistillMode(
       exec,
       budget,
       reporter,
+      evolutionByPatternId,
     });
+
+    // Eval gate runs before the final compile: the candidate skill is staged
+    // in a temp dir for the runner, and strict-mode losers never reach the
+    // output directory.
+    let finalKept = kept;
+    let finalDropped = dropped;
+    let evalGateReport: EvalGateReport | undefined;
+    if (kept.length > 0 && options.evalGate !== "off") {
+      const stageEval = {
+        profile: stage.profile,
+        groundingMode: stage.groundingMode,
+        options,
+        mined: stage.mined,
+        exec,
+        budget,
+        reporter,
+      };
+      const outcome = await runStagedEvalGate({ ...stageEval, kept });
+      evalGateReport = outcome?.report;
+      if (outcome && options.evalGate === "strict") {
+        const partitioned = partitionByEvalGate(kept, outcome);
+        finalKept = partitioned.survivors;
+        finalDropped = [...dropped, ...partitioned.dropped];
+        if (partitioned.dropped.length > 0) {
+          reporter.warn(
+            `Eval gate (strict) dropped ${partitioned.dropped.length} pattern(s) with failed or lower-scoring treatment.`,
+          );
+          if (finalKept.length > 0) {
+            const retest = await runStagedEvalGate({ ...stageEval, kept: finalKept });
+            if (!retest) throw new Error("Strict eval could not verify the revised skill.");
+            evalGateReport = { ...outcome.report, survivorRetest: retest.report.results };
+            if (retest.loserIds.length > 0) {
+              finalDropped.push(...finalKept.map(({ pattern }): DroppedPatternLog => ({
+                patternId: pattern.id,
+                title: pattern.title,
+                stage: "eval_gate",
+                reason: "Strict re-evaluation did not approve the revised skill as a whole.",
+              })));
+              finalKept = [];
+            }
+          }
+        }
+      }
+    }
 
     const outSkillDir = resolve(options.out, stage.profile.skillSlug);
     mkdirSync(outSkillDir, { recursive: true });
     const providerName = parseModelId(exec.effectiveModel).provider;
 
-    if (kept.length === 0) {
+    if (finalKept.length === 0) {
       if (existsSync(join(outSkillDir, "SKILL.md"))) {
         reporter.error("Zero patterns passed verification. Existing skill left unchanged.");
         return 4;
@@ -930,9 +1074,11 @@ async function handleDistillMode(
         mined: stage.mined,
         patternsKept: 0,
         noveltyGateSkipped: options.skipNovelty,
-        dropped,
+        dropped: finalDropped,
+        breakageProofSkipped,
         budget,
         skillIndexTokens: 0,
+        evalGate: evalGateReport,
         ...(stage.signalBudgets ? { signalBudgets: stage.signalBudgets } : {}),
       });
       reporter.error("Zero patterns passed verification. Wrote distill-report.json.");
@@ -946,9 +1092,11 @@ async function handleDistillMode(
       groundingMode: stage.groundingMode,
       options,
       mined: stage.mined,
-      kept,
-      dropped,
+      kept: finalKept,
+      dropped: finalDropped,
+      breakageProofSkipped,
       budget,
+      evalGate: evalGateReport,
       ...(stage.signalBudgets ? { signalBudgets: stage.signalBudgets } : {}),
     });
 

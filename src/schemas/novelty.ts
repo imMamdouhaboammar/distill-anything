@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { PatternEvolutionSchema } from "./git-evolution";
+import { BreakageCaseSchema } from "./breakage-proof";
 import { CandidatePatternSchema } from "./pattern";
 
 export const NoveltyJudgeOutputSchema = z.object({
@@ -43,6 +45,7 @@ export const NoveltyDetailSchema = z.object({
 const EvaluatedAuditSchema = NoveltyJudgeOutputSchema.extend({
   status: z.literal("evaluated").optional(),
   noveltyDetail: NoveltyDetailSchema.optional(),
+  breakageCase: BreakageCaseSchema.optional(),
 });
 const UnevaluatedAuditSchema = z.object({
   status: z.literal("skipped"),
@@ -82,6 +85,8 @@ export const VerifiedPatternSchema = z.object({
   groundingVerified: z.boolean(),
   blindBaselineSummary: z.string(),
   audit: PatternAuditSchema,
+  /** Cited-file git evolution evidence, when history was available. */
+  evolution: PatternEvolutionSchema.optional(),
 });
 
 export type NoveltyJudgeOutput = z.infer<typeof NoveltyJudgeOutputSchema>;

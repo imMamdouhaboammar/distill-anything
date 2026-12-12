@@ -33,3 +33,8 @@ Trade-Offs: {{tradeOffs}}
 When to Apply: {{whenToApply}}
 Anti-Triggers: {{antiTriggers}}
 Transferable Rule: {{transferableRule}}
+{{#if gitEvolution}}
+
+GIT EVOLUTION OF CITED FILES (history evidence only — a mechanism that replaced a failing approach or needed repeated fixes may support novelty, but history alone never proves it):
+{{gitEvolution}}
+{{/if}}

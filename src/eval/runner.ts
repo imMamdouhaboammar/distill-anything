@@ -1,6 +1,7 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import type { ReasoningEffort } from "../core/config";
 import { BudgetLedger } from "../core/budget";
 import { callStructuredLlm, callTextLlm } from "../core/llm";
 
@@ -61,7 +62,7 @@ function loadSkillContext(skillDir: string): string {
   return `${skillMd}\n\n${patternFiles}`;
 }
 
-interface EvalLlm {
+export interface EvalLlm {
   text: typeof callTextLlm;
   judge: (params: Parameters<typeof callStructuredLlm<typeof EvalJudgeSchema>>[0]) =>
     ReturnType<typeof callStructuredLlm<typeof EvalJudgeSchema>>;
@@ -75,9 +76,14 @@ export async function runEvalSuite(params: {
   skillDir: string;
   targetModelId: string;
   judgeModelId: string;
+  targetReasoning?: ReasoningEffort | undefined;
+  judgeReasoning?: ReasoningEffort | undefined;
+  codexPath?: string | undefined;
   maxBudgetUsd: number;
+  /** Shared ledger for pipeline runs; when provided, eval costs record into it and maxBudgetUsd is ignored. */
+  budget?: BudgetLedger;
 }, llm: EvalLlm = defaultEvalLlm): Promise<EvalResult> {
-  const budget = new BudgetLedger(params.maxBudgetUsd);
+  const budget = params.budget ?? new BudgetLedger(params.maxBudgetUsd);
   const skillContext = loadSkillContext(params.skillDir);
 
   const details: EvalResult["details"] = [];
@@ -90,6 +96,8 @@ export async function runEvalSuite(params: {
     const control = await llm.text({
       stage: "novelty_baseline",
       modelId: params.targetModelId,
+      reasoningEffort: params.targetReasoning,
+      codexPath: params.codexPath,
       prompt: task.prompt,
       maxOutputTokens: 1200,
       budget,
@@ -98,6 +106,8 @@ export async function runEvalSuite(params: {
     const treatment = await llm.text({
       stage: "novelty_baseline",
       modelId: params.targetModelId,
+      reasoningEffort: params.targetReasoning,
+      codexPath: params.codexPath,
       system: `You have the following Agent Skill available. Apply its patterns ONLY when trigger conditions match and NO anti-triggers apply. If no pattern applies or an anti-trigger matches, ignore the playbook and answer normally using standard engineering best practices.\n\n${skillContext}`,
       prompt: task.prompt,
       maxOutputTokens: 1200,
@@ -119,6 +129,8 @@ ${treatment.text}`;
     const { object: score } = await llm.judge({
       stage: "novelty_judge",
       modelId: params.judgeModelId,
+      reasoningEffort: params.judgeReasoning,
+      codexPath: params.codexPath,
       prompt: judgePrompt,
       schema: EvalJudgeSchema,
       maxOutputTokens: 400,

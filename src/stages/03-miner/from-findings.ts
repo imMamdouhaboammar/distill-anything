@@ -87,6 +87,8 @@ export async function extractPatternsFromFindings(params: FromFindingsParams): P
         droppedBySemanticGrounder: [],
         semanticGroundingNotes: [],
         semanticGroundingSkipped: true,
+        // Findings mode has no signal bundle, so no test evidence to corroborate against.
+        edgeCaseTests: [],
       };
     }
 
@@ -119,6 +121,7 @@ export async function extractPatternsFromFindings(params: FromFindingsParams): P
         droppedBySemanticGrounder: semantic.dropped,
         semanticGroundingNotes: semantic.notes,
         semanticGroundingSkipped: semanticSkipped,
+        edgeCaseTests: [],
       };
     }
 
