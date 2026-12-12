@@ -102,6 +102,177 @@ const EXPORT_TYPE_NODES = new Set([
   "struct_specifier",
 ]);
 
+// Control-flow nodes mark a file as containing executable logic. Combined
+// with AST craft nodes they form the logic-density gate that separates
+// type-declaration files from files that actually do something.
+const CONTROL_FLOW_NODE_TYPES = new Set([
+  "if_statement",
+  "for_statement",
+  "for_in_statement",
+  "while_statement",
+  "do_statement",
+  "switch_statement",
+  "switch_expression",
+  "try_statement",
+  "catch_clause",
+  "conditional_expression",
+  "throw_statement",
+  "if_expression",
+  "for_expression",
+  "while_expression",
+  "loop_expression",
+  "match_expression",
+  "try_expression",
+  "select_statement",
+  "go_statement",
+  "with_statement",
+]);
+
+// Containers whose nested function definitions count as methods.
+const CLASS_CONTAINER_NODES = new Set([
+  "class_declaration",
+  "class_definition",
+  "class_specifier",
+  "struct_specifier",
+  "struct_item",
+  "impl_item",
+  "trait_item",
+]);
+
+// Containers whose name is itself callable (`new Engine()`, `Thing()`).
+const CALLABLE_CONTAINER_NODES = new Set([
+  "class_declaration",
+  "class_definition",
+  "class_specifier",
+  "struct_specifier",
+  "struct_item",
+]);
+
+const CALL_NODE_TYPES = new Set(["call_expression", "new_expression", "call"]);
+
+const FUNCTION_VALUE_NODES = new Set(["arrow_function", "function_expression", "generator_function"]);
+
+type SymbolKind = "fn" | "method";
+
+function symbolKey(kind: SymbolKind, name: string): string {
+  return `${kind}:${name}`;
+}
+
+/** Name of a C++ function_definition, unwrapping its declarator chain. */
+function cppFunctionName(node: SyntaxNode, inClass: boolean): { name: string; kind: SymbolKind } | undefined {
+  let decl = node.childForFieldName("declarator");
+  while (
+    decl &&
+    (decl.type === "pointer_declarator" || decl.type === "reference_declarator" || decl.type === "parenthesized_declarator")
+  ) {
+    decl = decl.childForFieldName("declarator") ?? decl.namedChild(0);
+  }
+  if (decl?.type !== "function_declarator") return;
+  const inner = decl.childForFieldName("declarator");
+  if (!inner) return;
+  if (inner.type === "identifier" || inner.type === "field_identifier") {
+    return { name: inner.text, kind: inClass ? "method" : "fn" };
+  }
+  if (inner.type === "qualified_identifier") {
+    const name = inner.childForFieldName("name");
+    if (name) return { name: name.text, kind: "method" };
+  }
+  if (inner.type === "destructor_name") {
+    const name = inner.namedChild(0);
+    if (name) return { name: name.text, kind: "method" };
+  }
+}
+
+/** The callable symbol a definition node introduces, if any. */
+function definitionOf(
+  node: SyntaxNode,
+  language: string,
+  inClass: boolean,
+): { name: string; kind: SymbolKind } | undefined {
+  const named = (kind: SymbolKind) => {
+    const name = node.childForFieldName("name")?.text;
+    return name ? { name, kind } : undefined;
+  };
+  switch (node.type) {
+    case "function_declaration":
+    case "generator_function_declaration":
+      return named("fn");
+    case "function_definition":
+      return language === "cpp" || language === "cuda" ? cppFunctionName(node, inClass) : named(inClass ? "method" : "fn");
+    case "function_item":
+      return named(inClass ? "method" : "fn");
+    case "method_declaration":
+    case "method_definition":
+      return named("method");
+    case "variable_declarator": {
+      const value = node.childForFieldName("value");
+      const name = node.childForFieldName("name");
+      if (value && FUNCTION_VALUE_NODES.has(value.type) && name?.type === "identifier") {
+        return { name: name.text, kind: "fn" };
+      }
+      return;
+    }
+    case "public_field_definition":
+    case "property_definition": {
+      const value = node.childForFieldName("value");
+      const name = node.childForFieldName("name");
+      if (value && FUNCTION_VALUE_NODES.has(value.type) && name) {
+        return { name: name.text, kind: "method" };
+      }
+      return;
+    }
+  }
+}
+
+/** Callee symbol named by a call's function expression, resolved by name only. */
+function calleeFromFunctionNode(fnNode: SyntaxNode): { name: string; kind: SymbolKind } | undefined {
+  switch (fnNode.type) {
+    case "identifier":
+      return { name: fnNode.text, kind: "fn" };
+    case "member_expression": {
+      const property = fnNode.childForFieldName("property");
+      return property ? { name: property.text, kind: "method" } : undefined;
+    }
+    case "attribute": {
+      const attribute = fnNode.childForFieldName("attribute");
+      return attribute ? { name: attribute.text, kind: "method" } : undefined;
+    }
+    case "field_expression": {
+      const field = fnNode.childForFieldName("field");
+      return field ? { name: field.text, kind: "method" } : undefined;
+    }
+    case "scoped_identifier": {
+      const name = fnNode.childForFieldName("name");
+      return name ? { name: name.text, kind: "method" } : undefined;
+    }
+    case "selector_expression": {
+      const field = fnNode.childForFieldName("field");
+      return field ? { name: field.text, kind: "method" } : undefined;
+    }
+    case "qualified_identifier":
+    case "template_function": {
+      const name = fnNode.childForFieldName("name");
+      return name ? calleeFromFunctionNode(name) : undefined;
+    }
+    case "parenthesized_expression": {
+      const inner = fnNode.namedChild(0);
+      return inner ? calleeFromFunctionNode(inner) : undefined;
+    }
+  }
+}
+
+function calleeOf(node: SyntaxNode): { name: string; kind: SymbolKind } | undefined {
+  if (node.type === "new_expression") {
+    const ctor = node.childForFieldName("constructor");
+    if (!ctor) return;
+    const callee = calleeFromFunctionNode(ctor);
+    // Constructors resolve against callable class names, registered as fns.
+    return callee ? { name: callee.name, kind: "fn" } : undefined;
+  }
+  const fnNode = node.childForFieldName("function");
+  return fnNode ? calleeFromFunctionNode(fnNode) : undefined;
+}
+
 function quotedSpecifier(node: SyntaxNode | null | undefined): string | undefined {
   if (!node || node.hasError()) return;
   const raw = node.text;
@@ -441,23 +612,73 @@ function resolveInternalImport(
   return null;
 }
 
-function inspectAst(root: SyntaxNode, language: string): { craftNodes: number; exportedTypes: number; imports: string[] } {
+interface AstInspection {
+  craftNodes: number;
+  exportedTypes: number;
+  controlFlowNodes: number;
+  imports: string[];
+  /** Symbol key ("fn:name" / "method:name") -> callee symbol keys called in its body. */
+  definitions: Map<string, Set<string>>;
+  /** Callee symbol keys invoked outside any definition (module top level). */
+  topLevelCallees: Set<string>;
+}
+
+function inspectAst(root: SyntaxNode, language: string): AstInspection {
   const imports: string[] = [];
   let craftNodes = 0;
   let exportedTypes = 0;
-  const stack: SyntaxNode[] = [root];
-  while (stack.length > 0) {
-    const node = stack.pop()!;
+  let controlFlowNodes = 0;
+  const definitions = new Map<string, Set<string>>();
+  const topLevelCallees = new Set<string>();
+
+  const ensureDef = (key: string): Set<string> => {
+    let callees = definitions.get(key);
+    if (!callees) {
+      callees = new Set();
+      definitions.set(key, callees);
+    }
+    return callees;
+  };
+
+  // Recursive walk so each call site can be attributed to the definition
+  // whose body contains it; nested definitions shadow the enclosing one.
+  const walk = (node: SyntaxNode, currentDef: string | null, inClass: boolean): void => {
     const spec = importSpecifier(node, language);
     if (spec) imports.push(spec);
     if (CRAFT_NODE_TYPES.has(node.type)) craftNodes += 1;
     if (EXPORT_TYPE_NODES.has(node.type)) exportedTypes += 1;
+    if (CONTROL_FLOW_NODE_TYPES.has(node.type)) controlFlowNodes += 1;
+
+    let defKey = currentDef;
+    let classCtx = inClass;
+    if (CLASS_CONTAINER_NODES.has(node.type)) {
+      classCtx = true;
+      if (CALLABLE_CONTAINER_NODES.has(node.type)) {
+        const className = node.childForFieldName("name")?.text;
+        if (className) ensureDef(symbolKey("fn", className));
+      }
+    }
+    const def = definitionOf(node, language, inClass);
+    if (def) {
+      defKey = symbolKey(def.kind, def.name);
+      ensureDef(defKey);
+    }
+    if (CALL_NODE_TYPES.has(node.type)) {
+      const callee = calleeOf(node);
+      if (callee) {
+        const key = symbolKey(callee.kind, callee.name);
+        if (defKey) ensureDef(defKey).add(key);
+        else topLevelCallees.add(key);
+      }
+    }
+
     for (let i = 0; i < node.namedChildCount; i++) {
       const child = node.namedChild(i);
-      if (child) stack.push(child);
+      if (child) walk(child, defKey, classCtx);
     }
-  }
-  return { craftNodes, exportedTypes, imports };
+  };
+  walk(root, null, false);
+  return { craftNodes, exportedTypes, controlFlowNodes, imports, definitions, topLevelCallees };
 }
 
 function smartTruncateFile(content: string, maxTokens: number): { numbered: string; truncated: boolean } {
@@ -506,6 +727,100 @@ function smartTruncateFile(content: string, maxTokens: number): { numbered: stri
   return { numbered: finalTrunc.text, truncated: true };
 }
 
+interface FileCallData {
+  definitions: Map<string, Set<string>>;
+  topLevelCallees: Set<string>;
+}
+
+/**
+ * Per-file call depth: the longest in-repo call chain hanging below any
+ * symbol the file defines (its downstream height in the call graph).
+ *
+ * Resolution is name-based and approximate by design — this feeds a
+ * scoring heuristic, not program analysis. A callee name resolves to the
+ * caller's own file first (locals shadow imports), then to definitions in
+ * files the caller imports, then to every same-named definition in the
+ * repo. Direct calls match function definitions, member calls match
+ * method definitions. Unresolved names (stdlib, external packages) add
+ * no edges. Sink utilities whose symbols call nothing in-repo score 0;
+ * engines orchestrating deep chains score their chain length. Cycles
+ * contribute 0 along the back-edge; sorted iteration keeps the result
+ * deterministic.
+ */
+function computeFileCallDepths(
+  callData: Map<string, FileCallData>,
+  resolvedImports: Map<string, Set<string>>,
+): Map<string, number> {
+  const defsBySymbol = new Map<string, Set<string>>();
+  for (const [file, data] of callData) {
+    for (const key of data.definitions.keys()) {
+      let files = defsBySymbol.get(key);
+      if (!files) {
+        files = new Set();
+        defsBySymbol.set(key, files);
+      }
+      files.add(file);
+    }
+  }
+
+  const nodeKey = (file: string, symbol: string) => `${file}|${symbol}`;
+  const resolve = (callerFile: string, calleeKey: string): string[] => {
+    const files = defsBySymbol.get(calleeKey);
+    if (!files || files.size === 0) return [];
+    if (files.has(callerFile)) return [nodeKey(callerFile, calleeKey)];
+    const imported = resolvedImports.get(callerFile);
+    const inImports = [...files].filter((f) => imported?.has(f));
+    return (inImports.length > 0 ? inImports : [...files]).map((f) => nodeKey(f, calleeKey));
+  };
+
+  const graph = new Map<string, Set<string>>();
+  const addEdges = (from: string, callerFile: string, calleeKeys: Set<string>) => {
+    let edges = graph.get(from);
+    if (!edges) {
+      edges = new Set();
+      graph.set(from, edges);
+    }
+    for (const calleeKey of calleeKeys) {
+      for (const target of resolve(callerFile, calleeKey)) edges.add(target);
+    }
+  };
+  for (const [file, data] of callData) {
+    for (const [key, calleeKeys] of data.definitions) {
+      addEdges(nodeKey(file, key), file, calleeKeys);
+    }
+    if (data.topLevelCallees.size > 0) {
+      addEdges(nodeKey(file, "top:"), file, data.topLevelCallees);
+    }
+  }
+
+  const memo = new Map<string, number>();
+  const visiting = new Set<string>();
+  const height = (node: string): number => {
+    const cached = memo.get(node);
+    if (cached !== undefined) return cached;
+    if (visiting.has(node)) return 0;
+    visiting.add(node);
+    let h = 0;
+    const callees = graph.get(node);
+    if (callees) {
+      for (const callee of [...callees].sort()) {
+        h = Math.max(h, 1 + height(callee));
+      }
+    }
+    visiting.delete(node);
+    memo.set(node, h);
+    return h;
+  };
+
+  const depths = new Map<string, number>();
+  for (const node of [...graph.keys()].sort()) {
+    const depth = height(node);
+    const file = node.slice(0, node.lastIndexOf("|"));
+    depths.set(file, Math.max(depths.get(file) ?? 0, depth));
+  }
+  return depths;
+}
+
 /** Builds AST & dependency fan-in graph and selects top core architecture files. */
 export async function extractCoreArchitectureFiles(params: {
   files: DiscoveredFile[];
@@ -524,7 +839,12 @@ export async function extractCoreArchitectureFiles(params: {
 
   await ensureParserInit();
   const parser = new Parser();
-  const fileStats = new Map<string, { craftNodes: number; exportedTypes: number }>();
+  const fileStats = new Map<
+    string,
+    { craftNodes: number; exportedTypes: number; controlFlowNodes: number }
+  >();
+  const callData = new Map<string, FileCallData>();
+  const resolvedImports = new Map<string, Set<string>>();
   try {
     for (const file of sourceFiles) {
       const lang = await getLanguage(file.language);
@@ -533,16 +853,25 @@ export async function extractCoreArchitectureFiles(params: {
       const tree = parser.parse(file.content);
       if (!tree) continue;
       try {
-        const { imports, craftNodes, exportedTypes } = inspectAst(tree.rootNode, file.language);
-        fileStats.set(file.relPath, { craftNodes, exportedTypes });
+        const inspection = inspectAst(tree.rootNode, file.language);
+        fileStats.set(file.relPath, {
+          craftNodes: inspection.craftNodes,
+          exportedTypes: inspection.exportedTypes,
+          controlFlowNodes: inspection.controlFlowNodes,
+        });
+        callData.set(file.relPath, {
+          definitions: inspection.definitions,
+          topLevelCallees: inspection.topLevelCallees,
+        });
         const seenTargets = new Set<string>();
-        for (const spec of imports) {
+        for (const spec of inspection.imports) {
           const target = resolveInternalImport(file.relPath, spec, file.language, resolverCtx);
           if (target && target !== file.relPath && !seenTargets.has(target)) {
             seenTargets.add(target);
             fanInCount.set(target, (fanInCount.get(target) ?? 0) + 1);
           }
         }
+        resolvedImports.set(file.relPath, seenTargets);
       } finally {
         tree.delete();
       }
@@ -551,9 +880,25 @@ export async function extractCoreArchitectureFiles(params: {
     parser.delete();
   }
 
-  const scored: Array<{ file: DiscoveredFile; score: number; fanIn: number }> = [];
+  const fileCallDepths = computeFileCallDepths(callData, resolvedImports);
+
+  const scored: Array<{
+    file: DiscoveredFile;
+    score: number;
+    fanIn: number;
+    craftDensity: number;
+    callDepth: number;
+    exportedTypes: number;
+    typePenalty: number;
+    boilerplatePenalty: number;
+  }> = [];
   for (const f of sourceFiles) {
-    let { craftNodes, exportedTypes } = fileStats.get(f.relPath) ?? { craftNodes: 0, exportedTypes: 0 };
+    const stats = fileStats.get(f.relPath) ?? { craftNodes: 0, exportedTypes: 0, controlFlowNodes: 0 };
+    let craftNodes = stats.craftNodes;
+    const exportedTypes = stats.exportedTypes;
+    // Logic density is AST-derived only (control flow + craft nodes);
+    // keyword-regex craft hits below feed craftDensity, not this gate.
+    const logicNodes = stats.controlFlowNodes + stats.craftNodes;
     const regex = CRAFT_KEYWORDS[f.language];
     if (regex) {
       craftNodes += f.content.match(regex)?.length ?? 0;
@@ -564,6 +909,7 @@ export async function extractCoreArchitectureFiles(params: {
 
     const fanIn = fanInCount.get(f.relPath) ?? 0;
     const craftDensity = f.loc > 0 ? (craftNodes / f.loc) * 100 : 0;
+    const callDepth = fileCallDepths.get(f.relPath) ?? 0;
 
     let boilerplatePenalty = 0;
     const nonEmptyLines = f.content.split("\n").filter((l) => l.trim().length > 0);
@@ -581,13 +927,31 @@ export async function extractCoreArchitectureFiles(params: {
       boilerplatePenalty = Math.max(boilerplatePenalty, 30.0);
     }
 
+    // Exported types only signal architecture when the file also contains
+    // logic. Type-declaration files (several exported types, no control
+    // flow or craft nodes) are penalized instead of rewarded; files with
+    // real logic keep a reduced type bonus.
+    const isTypeOnly = exportedTypes >= 3 && logicNodes === 0;
+    const typePenalty = isTypeOnly ? 3.0 : 0;
+    const typeTerm = isTypeOnly ? -typePenalty : 0.75 * Math.log(1 + exportedTypes);
+
     const score =
       3.0 * Math.log(1 + fanIn) +
       2.0 * Math.min(craftDensity, 10) +
-      1.5 * Math.log(1 + exportedTypes) -
+      2.0 * Math.log(1 + callDepth) +
+      typeTerm -
       0.5 * boilerplatePenalty;
 
-    scored.push({ file: f, score, fanIn });
+    scored.push({
+      file: f,
+      score,
+      fanIn,
+      craftDensity,
+      callDepth,
+      exportedTypes,
+      typePenalty,
+      boilerplatePenalty,
+    });
   }
 
   scored.sort((a, b) => b.score - a.score);
@@ -612,6 +976,14 @@ export async function extractCoreArchitectureFiles(params: {
       language: item.file.language,
       score: item.score,
       fanIn: item.fanIn,
+      scoreBreakdown: {
+        fanIn: item.fanIn,
+        craftDensity: item.craftDensity,
+        callDepth: item.callDepth,
+        exportedTypes: item.exportedTypes,
+        typePenalty: item.typePenalty,
+        boilerplatePenalty: item.boilerplatePenalty,
+      },
       tokenCount,
       truncated,
       numberedContent: numbered,
