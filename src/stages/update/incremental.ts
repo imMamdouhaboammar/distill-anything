@@ -1,4 +1,4 @@
-import { collectKeptNoveltyAudits } from "../../schemas/report";
+import { collectKeptNoveltyAudits, collectPatternEvolutionEntries } from "../../schemas/report";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
@@ -15,6 +15,7 @@ import { hasLegacyNoveltySkipHeading, readNoveltyScores, removeUnreliableLegacyS
 import type { RepoProfile } from "../../schemas/repo-profile";
 import { DistillReportSchema, type DistillReport, type DroppedPatternLog, type UpdateHistoryEntry } from "../../schemas/report";
 import { groundCandidatePatterns } from "../03-miner/grounder";
+import { collectPatternEvolution } from "../02-signals/git-evolution";
 import { runNoveltyGate } from "../04-novelty/judge";
 import { renderPatternFile } from "../05-compiler/render-pattern";
 import { renderSkillIndex } from "../05-compiler/render-skill";
@@ -404,6 +405,8 @@ export async function applyIncrementalDecisions(params: {
   fromSha: string;
   toSha: string;
   analysisRoot: string;
+  /** Repository root for git evolution evidence; omitted when history is unavailable. */
+  repoRoot?: string | undefined;
   decisions: IncrementalUpdateOutput;
   judgeModelId: string;
   judgeReasoningEffort?: ReasoningEffort | undefined;
@@ -492,13 +495,25 @@ export async function applyIncrementalDecisions(params: {
     updateDropped.push(...grounded.dropped);
     let verifiedAdditions: VerifiedPattern[] = [];
 
+    const evolutionByPatternId = params.repoRoot
+      ? collectPatternEvolution({
+          patterns: grounded.groundedPatterns,
+          repoRoot: params.repoRoot,
+          analysisRoot: params.analysisRoot,
+        })
+      : undefined;
+
     if (params.skipNovelty) {
-      verifiedAdditions = grounded.groundedPatterns.map((p) => ({
-        pattern: p,
-        groundingVerified: true,
-        blindBaselineSummary: "Skipped via --skip-novelty",
-        audit: skippedNoveltyAudit(),
-      }));
+      verifiedAdditions = grounded.groundedPatterns.map((p) => {
+        const evolution = evolutionByPatternId?.get(p.id);
+        return {
+          pattern: p,
+          groundingVerified: true,
+          blindBaselineSummary: "Skipped via --skip-novelty",
+          audit: skippedNoveltyAudit(),
+          ...(evolution ? { evolution } : {}),
+        };
+      });
     } else if (grounded.groundedPatterns.length > 0) {
       const novelty = await runNoveltyGate({
         patterns: grounded.groundedPatterns,
@@ -510,6 +525,7 @@ export async function applyIncrementalDecisions(params: {
         minNovelty: params.minNovelty,
         groundingVerified: true,
         thorough: params.thoroughNovelty,
+        evolutionByPatternId,
       });
       verifiedAdditions = novelty.kept;
       updateDropped.push(...novelty.dropped);
@@ -555,7 +571,7 @@ export async function applyIncrementalDecisions(params: {
     updatedAt: new Date().toISOString(),
   };
 
-  const { keptNoveltyAudits: _previousReceipts, ...baseReport } = params.report;
+  const { keptNoveltyAudits: _previousReceipts, patternEvolution: _previousEvolution, ...baseReport } = params.report;
   const priorReceiptById = new Map((_previousReceipts ?? []).map((entry) => [entry.patternId, entry]));
   const currentReceipts = finalPatterns.flatMap(({ vp, preservedMarkdown }) => {
     const fresh = collectKeptNoveltyAudits([vp]);
@@ -564,9 +580,17 @@ export async function applyIncrementalDecisions(params: {
     return priorReceipt && priorReceipt.audit.noveltyScore === vp.audit.noveltyScore &&
       priorReceipt.audit.transferabilityScore === vp.audit.transferabilityScore ? [priorReceipt] : [];
   });
+  const priorEvolutionById = new Map((_previousEvolution ?? []).map((entry) => [entry.patternId, entry]));
+  const currentEvolution = finalPatterns.flatMap(({ vp, preservedMarkdown }) => {
+    const fresh = collectPatternEvolutionEntries([vp]);
+    if (fresh.length > 0 || !preservedMarkdown) return fresh;
+    const priorEntry = priorEvolutionById.get(vp.pattern.id);
+    return priorEntry ? [priorEntry] : [];
+  });
   const updatedReport: DistillReport = {
     ...baseReport,
     ...(currentReceipts.length ? { keptNoveltyAudits: currentReceipts } : {}),
+    ...(currentEvolution.length ? { patternEvolution: currentEvolution } : {}),
     profile: updatedProfile,
     totalCandidatesExtracted: params.report.totalCandidatesExtracted + allNewCandidates.length,
     groundingFailures: params.report.groundingFailures + failedCandidates,
@@ -740,6 +764,7 @@ export async function runIncrementalUpdate(params: {
     fromSha,
     toSha,
     analysisRoot: params.analysisRoot,
+    repoRoot: params.repoRoot,
     decisions,
     judgeModelId: params.judgeModelId,
     judgeReasoningEffort: params.judgeReasoningEffort,

@@ -1,4 +1,5 @@
 import type { CandidatePattern } from "../../schemas/pattern";
+import type { PatternEvolution } from "../../schemas/git-evolution";
 import {
   NoveltyAdversaryOutputSchema,
   NoveltyJudgeOutputSchema,
@@ -11,6 +12,7 @@ import type { BudgetLedger } from "../../core/budget";
 import type { ReasoningEffort } from "../../core/config";
 import { callStructuredLlm } from "../../core/llm";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
+import { formatEvolutionForPrompt } from "../02-signals/git-evolution";
 import { BASELINE_FRAMINGS, generateBlindBaseline, type BlindBaseline } from "./baseline";
 
 export function passesNoveltyThreshold(audit: NoveltyJudgeOutput, minNovelty = 4): boolean {
@@ -159,6 +161,8 @@ export async function runNoveltyGate(params: {
   minNovelty?: number;
   groundingVerified: boolean;
   thorough?: boolean | undefined;
+  /** Cited-file git evolution evidence per pattern ID, shown to the judge as history context. */
+  evolutionByPatternId?: ReadonlyMap<string, PatternEvolution> | undefined;
 }, evaluateOverride: Partial<NoveltyEvaluation> = {}): Promise<{ kept: VerifiedPattern[]; dropped: DroppedPatternLog[] }> {
   const evaluate: NoveltyEvaluation = { ...defaultEvaluation, ...evaluateOverride };
   const judgeTemplate = loadPromptTemplate(params.thorough ? "novelty-judge.md" : "novelty-judge-standard.md");
@@ -166,6 +170,8 @@ export async function runNoveltyGate(params: {
   const minNovelty = params.minNovelty ?? 3;
 
   const evaluations = await runWithConcurrency(params.patterns, 4, async (pattern) => {
+    const evolution = params.evolutionByPatternId?.get(pattern.id);
+    const gitEvolution = evolution ? formatEvolutionForPrompt(evolution) : undefined;
     if (!params.thorough) {
       const blindBaseline = await evaluate.baseline({
         primaryLanguage: params.primaryLanguage,
@@ -180,12 +186,12 @@ export async function runNoveltyGate(params: {
         modelId: params.judgeModelId,
         reasoningEffort: params.judgeReasoningEffort,
         codexPath: params.codexPath,
-        prompt: renderTemplate(judgeTemplate, { ...patternPromptVars(pattern), minNovelty: String(minNovelty), blindBaseline }),
+        prompt: renderTemplate(judgeTemplate, { ...patternPromptVars(pattern), minNovelty: String(minNovelty), blindBaseline, gitEvolution }),
         schema: NoveltyJudgeOutputSchema,
         maxOutputTokens: 500,
         budget: params.budget,
       });
-      return { pattern, blindBaselines: blindBaseline, audit, detail: undefined };
+      return { pattern, blindBaselines: blindBaseline, audit, detail: undefined, evolution };
     }
     const baselines: BlindBaseline[] = [];
     for (const framing of BASELINE_FRAMINGS) {
@@ -203,7 +209,7 @@ export async function runNoveltyGate(params: {
 
     const blindBaselines = formatBaselines(baselines);
     const citedExcerpts = buildCitedExcerpts(pattern);
-    const sharedVars = { ...patternPromptVars(pattern), blindBaselines, citedExcerpts };
+    const sharedVars = { ...patternPromptVars(pattern), blindBaselines, citedExcerpts, gitEvolution };
 
     const { object: adversary } = await evaluate.adversary({
       stage: "novelty_adversary",
@@ -239,7 +245,7 @@ export async function runNoveltyGate(params: {
     }
 
     const { audit, detail } = aggregateJudgeScores(samples, adversary.strength, baselines.length);
-    return { pattern, blindBaselines, audit, detail };
+    return { pattern, blindBaselines, audit, detail, evolution };
   });
 
   const kept: VerifiedPattern[] = [];
@@ -255,6 +261,7 @@ export async function runNoveltyGate(params: {
         groundingVerified: params.groundingVerified,
         blindBaselineSummary: ev.blindBaselines,
         audit: { ...audit, status: "evaluated", ...(ev.detail ? { noveltyDetail: ev.detail } : {}) },
+        ...(ev.evolution ? { evolution: ev.evolution } : {}),
       });
     } else {
       dropped.push({
@@ -264,6 +271,7 @@ export async function runNoveltyGate(params: {
         reason: audit.reasoning,
         noveltyScore: audit.noveltyScore,
         ...(ev.detail ? { noveltyDetail: ev.detail } : {}),
+        ...(ev.evolution ? { evolution: ev.evolution } : {}),
       });
     }
   }

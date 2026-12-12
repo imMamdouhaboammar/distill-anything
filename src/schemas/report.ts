@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PatternEvolutionEntrySchema, PatternEvolutionSchema, type PatternEvolutionEntry } from "./git-evolution";
 import { NoveltyDetailSchema, NoveltyJudgeOutputSchema, type VerifiedPattern } from "./novelty";
 import { RepoProfileSchema } from "./repo-profile";
 
@@ -19,6 +20,8 @@ export const DroppedPatternLogSchema = z.object({
   reason: z.string(),
   noveltyScore: z.number().int().min(1).max(5).optional(),
   noveltyDetail: NoveltyDetailSchema.optional(),
+  /** Cited-file git evolution evidence, when history was available. */
+  evolution: PatternEvolutionSchema.optional(),
 });
 
 export const PartialOverlapPatternLogSchema = z.object({
@@ -86,6 +89,13 @@ export function collectKeptNoveltyAudits(patterns: VerifiedPattern[]): z.infer<t
     : []);
 }
 
+/** Per-pattern git evolution records for kept patterns that carry history evidence. */
+export function collectPatternEvolutionEntries(patterns: VerifiedPattern[]): PatternEvolutionEntry[] {
+  return patterns.flatMap(({ pattern, evolution }) => evolution
+    ? [{ patternId: pattern.id, summary: evolution.summary, files: evolution.files }]
+    : []);
+}
+
 export const DistillReportSchema = z.object({
   version: z.literal("1.0"),
   tool: z.string().optional(),
@@ -103,6 +113,8 @@ export const DistillReportSchema = z.object({
   keptNoveltyAudits: z.array(KeptNoveltyAuditSchema).optional(),
   patternsKept: z.number().int().nonnegative(),
   patternsDropped: z.array(DroppedPatternLogSchema),
+  /** Cited-file git evolution evidence per kept pattern, when history was available. */
+  patternEvolution: z.array(PatternEvolutionEntrySchema).optional(),
   clusters: z.array(ClusterCoverageSchema).optional(),
   partialOverlapPatterns: z.array(PartialOverlapPatternLogSchema).optional(),
   mergedFrom: z.array(MergedSourceInfoSchema).optional(),

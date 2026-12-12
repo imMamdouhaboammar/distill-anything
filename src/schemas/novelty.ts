@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { PatternEvolutionSchema } from "./git-evolution";
 import { CandidatePatternSchema } from "./pattern";
 
 export const NoveltyJudgeOutputSchema = z.object({
@@ -82,6 +83,8 @@ export const VerifiedPatternSchema = z.object({
   groundingVerified: z.boolean(),
   blindBaselineSummary: z.string(),
   audit: PatternAuditSchema,
+  /** Cited-file git evolution evidence, when history was available. */
+  evolution: PatternEvolutionSchema.optional(),
 });
 
 export type NoveltyJudgeOutput = z.infer<typeof NoveltyJudgeOutputSchema>;

@@ -13,6 +13,7 @@ import { loadConfig, saveConfig, type DistillConfig, type ReasoningEffort } from
 import { InvalidModelError, MissingApiKeyError, parseModelId, validateApiKeys } from "../src/core/llm";
 import { ingestRepository, toKebabSlug, type IngestResult } from "../src/stages/01-ingest";
 import { buildSignalBundle, resolveSignalBudgets } from "../src/stages/02-signals/bundler";
+import { collectPatternEvolution } from "../src/stages/02-signals/git-evolution";
 import { GroundingFailureError, minePatterns, type MiningResult } from "../src/stages/03-miner/extract";
 import { extractPatternsFromFindings } from "../src/stages/03-miner/from-findings";
 import { runNoveltyGate } from "../src/stages/04-novelty/judge";
@@ -30,8 +31,9 @@ import {
 import { DiscussError, openSkillDiscussion } from "../src/stages/publish/discuss";
 import { runIncrementalUpdate } from "../src/stages/update/incremental";
 import { skippedNoveltyAudit, type VerifiedPattern } from "../src/schemas/novelty";
+import type { PatternEvolution } from "../src/schemas/git-evolution";
 import type { RepoProfile } from "../src/schemas/repo-profile";
-import { collectKeptNoveltyAudits, type DistillReport, type DroppedPatternLog, type GroundingMode, type SignalBudgetsReport } from "../src/schemas/report";
+import { collectKeptNoveltyAudits, collectPatternEvolutionEntries, type DistillReport, type DroppedPatternLog, type GroundingMode, type SignalBudgetsReport } from "../src/schemas/report";
 
 function buildUngroundedProfile(findingsFile: string, nameOverride?: string): RepoProfile {
   const base = basename(findingsFile, extname(findingsFile));
@@ -635,15 +637,20 @@ async function runNoveltyFilter(params: {
   exec: ExecutionConfig;
   budget: BudgetLedger;
   reporter: Reporter;
+  evolutionByPatternId?: ReadonlyMap<string, PatternEvolution> | undefined;
 }): Promise<{ kept: VerifiedPattern[]; dropped: DroppedPatternLog[] }> {
   if (params.options.skipNovelty) {
     params.reporter.warn("Skipping Stage 4 Novelty Gate (--skip-novelty). Output marked unverified.");
-    const kept = params.mined.groundedPatterns.map((p) => ({
-      pattern: p,
-      groundingVerified: params.groundingMode === "verified_disk",
-      blindBaselineSummary: "Skipped via --skip-novelty",
-      audit: skippedNoveltyAudit(),
-    }));
+    const kept = params.mined.groundedPatterns.map((p) => {
+      const evolution = params.evolutionByPatternId?.get(p.id);
+      return {
+        pattern: p,
+        groundingVerified: params.groundingMode === "verified_disk",
+        blindBaselineSummary: "Skipped via --skip-novelty",
+        audit: skippedNoveltyAudit(),
+        ...(evolution ? { evolution } : {}),
+      };
+    });
     return { kept, dropped: [...params.mined.droppedByGrounder, ...params.mined.droppedBySemanticGrounder] };
   }
 
@@ -660,6 +667,7 @@ async function runNoveltyFilter(params: {
     minNovelty: params.options.minNovelty,
     groundingVerified: params.groundingMode === "verified_disk",
     thorough: params.options.thoroughNovelty,
+    evolutionByPatternId: params.evolutionByPatternId,
   });
   return {
     kept: novelty.kept,
@@ -718,6 +726,8 @@ function writeDistillReport(params: {
   }
   const keptNoveltyAudits = collectKeptNoveltyAudits(params.keptPatterns ?? []);
   if (keptNoveltyAudits.length > 0) report.keptNoveltyAudits = keptNoveltyAudits;
+  const patternEvolution = collectPatternEvolutionEntries(params.keptPatterns ?? []);
+  if (patternEvolution.length > 0) report.patternEvolution = patternEvolution;
   writeFileSync(join(params.outSkillDir, "distill-report.json"), JSON.stringify(report, null, 2));
   return report;
 }
@@ -902,6 +912,14 @@ async function handleDistillMode(
     ingest = stage.ingest;
     if (stage.earlyExitCode !== undefined) return stage.earlyExitCode;
 
+    const evolutionByPatternId = ingest?.isGitRepo
+      ? collectPatternEvolution({
+          patterns: stage.mined.groundedPatterns,
+          repoRoot: ingest.repoRoot,
+          analysisRoot: ingest.analysisRoot,
+        })
+      : undefined;
+
     const { kept, dropped } = await runNoveltyFilter({
       mined: stage.mined,
       primaryLanguage: stage.profile.primaryLanguage,
@@ -910,6 +928,7 @@ async function handleDistillMode(
       exec,
       budget,
       reporter,
+      evolutionByPatternId,
     });
 
     const outSkillDir = resolve(options.out, stage.profile.skillSlug);
