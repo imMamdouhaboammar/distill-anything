@@ -1,9 +1,9 @@
 import { z } from "zod";
-import { NoveltyDetailSchema, NoveltyJudgeOutputSchema, type VerifiedPattern } from "./novelty";
+import { EscalationDetailSchema, NoveltyDetailSchema, NoveltyJudgeOutputSchema, type VerifiedPattern } from "./novelty";
 import { RepoProfileSchema } from "./repo-profile";
 
 export const StageCostSchema = z.object({
-  stage: z.enum(["miner", "semantic_grounder", "novelty_baseline", "novelty_adversary", "novelty_judge", "merge_synthesizer", "incremental_updater"]),
+  stage: z.enum(["miner", "semantic_grounder", "novelty_baseline", "novelty_adversary", "novelty_judge", "novelty_hint", "merge_synthesizer", "incremental_updater"]),
   model: z.string(),
   inputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
@@ -19,6 +19,7 @@ export const DroppedPatternLogSchema = z.object({
   reason: z.string(),
   noveltyScore: z.number().int().min(1).max(5).optional(),
   noveltyDetail: NoveltyDetailSchema.optional(),
+  escalation: EscalationDetailSchema.optional(),
 });
 
 export const PartialOverlapPatternLogSchema = z.object({
@@ -78,11 +79,21 @@ export const MergedSourceInfoSchema = z.object({
 
 export const KeptNoveltyAuditSchema = z.object({
   patternId: z.string(),
-  audit: NoveltyJudgeOutputSchema.extend({ noveltyDetail: NoveltyDetailSchema }),
+  audit: NoveltyJudgeOutputSchema.extend({
+    noveltyDetail: NoveltyDetailSchema.optional(),
+    escalation: EscalationDetailSchema.optional(),
+  }),
 });
 export function collectKeptNoveltyAudits(patterns: VerifiedPattern[]): z.infer<typeof KeptNoveltyAuditSchema>[] {
-  return patterns.flatMap(({ pattern, audit }) => audit.status !== "skipped" && audit.noveltyDetail
-    ? [{ patternId: pattern.id, audit: { ...audit, noveltyDetail: audit.noveltyDetail } }]
+  return patterns.flatMap(({ pattern, audit }) => audit.status !== "skipped" && (audit.noveltyDetail || audit.escalation)
+    ? [{
+        patternId: pattern.id,
+        audit: {
+          ...audit,
+          ...(audit.noveltyDetail ? { noveltyDetail: audit.noveltyDetail } : {}),
+          ...(audit.escalation ? { escalation: audit.escalation } : {}),
+        },
+      }]
     : []);
 }
 

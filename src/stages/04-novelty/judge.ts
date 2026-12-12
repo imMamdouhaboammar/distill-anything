@@ -1,7 +1,9 @@
 import type { CandidatePattern } from "../../schemas/pattern";
 import {
   NoveltyAdversaryOutputSchema,
+  NoveltyHintOutputSchema,
   NoveltyJudgeOutputSchema,
+  type EscalationDetail,
   type NoveltyDetail,
   type NoveltyJudgeOutput,
   type VerifiedPattern,
@@ -66,12 +68,15 @@ interface NoveltyEvaluation {
     ReturnType<typeof callStructuredLlm<typeof NoveltyAdversaryOutputSchema>>;
   score: (params: Parameters<typeof callStructuredLlm<typeof NoveltyJudgeOutputSchema>>[0]) =>
     ReturnType<typeof callStructuredLlm<typeof NoveltyJudgeOutputSchema>>;
+  hint: (params: Parameters<typeof callStructuredLlm<typeof NoveltyHintOutputSchema>>[0]) =>
+    ReturnType<typeof callStructuredLlm<typeof NoveltyHintOutputSchema>>;
 }
 
 const defaultEvaluation: NoveltyEvaluation = {
   baseline: generateBlindBaseline,
   adversary: callStructuredLlm,
   score: callStructuredLlm,
+  hint: callStructuredLlm,
 };
 
 const JUDGE_SAMPLES = 3;
@@ -159,11 +164,26 @@ export async function runNoveltyGate(params: {
   minNovelty?: number;
   groundingVerified: boolean;
   thorough?: boolean | undefined;
+  /** Repo operating constraints matched into every baseline (solution-free). */
+  operatingConstraints?: string[] | undefined;
 }, evaluateOverride: Partial<NoveltyEvaluation> = {}): Promise<{ kept: VerifiedPattern[]; dropped: DroppedPatternLog[] }> {
   const evaluate: NoveltyEvaluation = { ...defaultEvaluation, ...evaluateOverride };
   const judgeTemplate = loadPromptTemplate(params.thorough ? "novelty-judge.md" : "novelty-judge-standard.md");
   const adversaryTemplate = loadPromptTemplate("novelty-adversary.md");
+  const hintTemplate = loadPromptTemplate("novelty-hint.md");
   const minNovelty = params.minNovelty ?? 3;
+  const operatingConstraints = params.operatingConstraints;
+  const constraintsUsed = (operatingConstraints ?? []).some((c) => c.trim().length > 0);
+
+  // Escalation for outcomes that never reach the hint probe: novelty below
+  // threshold against constraint-matched baselines means the mechanism was
+  // reproduced under constraints alone (latent); drops for other gate
+  // reasons record probeStage "none".
+  const unprobedEscalation = (audit: NoveltyJudgeOutput, keep: boolean): EscalationDetail => ({
+    tier: keep ? "full" : "latent",
+    constraintsUsed,
+    probeStage: keep || audit.noveltyScore < minNovelty ? "constraints" : "none",
+  });
 
   const evaluations = await runWithConcurrency(params.patterns, 4, async (pattern) => {
     if (!params.thorough) {
@@ -174,6 +194,7 @@ export async function runNoveltyGate(params: {
         judgeReasoningEffort: params.judgeReasoningEffort,
         codexPath: params.codexPath,
         budget: params.budget,
+        operatingConstraints,
       });
       const { object: audit } = await evaluate.score({
         stage: "novelty_judge",
@@ -185,7 +206,8 @@ export async function runNoveltyGate(params: {
         maxOutputTokens: 500,
         budget: params.budget,
       });
-      return { pattern, blindBaselines: blindBaseline, audit, detail: undefined };
+      const escalation = unprobedEscalation(audit, passesNoveltyThreshold(audit, minNovelty));
+      return { pattern, blindBaselines: blindBaseline, audit, detail: undefined, escalation };
     }
     const baselines: BlindBaseline[] = [];
     for (const framing of BASELINE_FRAMINGS) {
@@ -197,6 +219,7 @@ export async function runNoveltyGate(params: {
         codexPath: params.codexPath,
         budget: params.budget,
         framing,
+        operatingConstraints,
       });
       baselines.push({ framing, text });
     }
@@ -239,7 +262,68 @@ export async function runNoveltyGate(params: {
     }
 
     const { audit, detail } = aggregateJudgeScores(samples, adversary.strength, baselines.length);
-    return { pattern, blindBaselines, audit, detail };
+
+    // Hint-drop probe (issue #187): only patterns that passed the gate
+    // against constraint-matched baselines are probed, so micro tier can
+    // never smuggle a sub-threshold pattern past the gate. The hint call
+    // sees category + problem statement only — never the mechanism.
+    let escalation = unprobedEscalation(audit, passesNoveltyThreshold(audit, minNovelty));
+    if (passesNoveltyThreshold(audit, minNovelty)) {
+      const { object: hintOut } = await evaluate.hint({
+        stage: "novelty_hint",
+        modelId: params.judgeModelId,
+        reasoningEffort: params.judgeReasoningEffort,
+        codexPath: params.codexPath,
+        prompt: renderTemplate(hintTemplate, {
+          category: pattern.category,
+          problemStatement: pattern.problemStatement,
+          primaryLanguage: params.primaryLanguage,
+        }),
+        schema: NoveltyHintOutputSchema,
+        maxOutputTokens: 200,
+        budget: params.budget,
+      });
+      const hintedText = await evaluate.baseline({
+        primaryLanguage: params.primaryLanguage,
+        problemStatement: pattern.problemStatement,
+        judgeModelId: params.judgeModelId,
+        judgeReasoningEffort: params.judgeReasoningEffort,
+        codexPath: params.codexPath,
+        budget: params.budget,
+        operatingConstraints,
+        hint: hintOut.hint,
+      });
+      const reproductionPrompt = renderTemplate(judgeTemplate, {
+        ...sharedVars,
+        blindBaselines: `--- Baseline 1 (direct, hinted) ---\n${hintedText.trim()}`,
+        minNovelty: String(minNovelty),
+        adversarialCase: adversary.standardPracticeCase,
+        adversaryStrength: String(adversary.strength),
+      });
+      const reproductionSamples: NoveltyJudgeOutput[] = [];
+      for (let i = 0; i < JUDGE_SAMPLES; i++) {
+        const { object } = await evaluate.score({
+          stage: "novelty_judge",
+          modelId: params.judgeModelId,
+          reasoningEffort: params.judgeReasoningEffort,
+          codexPath: params.codexPath,
+          prompt: reproductionPrompt,
+          schema: NoveltyJudgeOutputSchema,
+          maxOutputTokens: 500,
+          budget: params.budget,
+        });
+        reproductionSamples.push(object);
+      }
+      const reproduced =
+        aggregateJudgeScores(reproductionSamples, adversary.strength, 1).audit.noveltyScore < minNovelty;
+      escalation = {
+        tier: reproduced ? "micro" : "full",
+        constraintsUsed,
+        hintUsed: hintOut.hint,
+        probeStage: "hint",
+      };
+    }
+    return { pattern, blindBaselines, audit, detail, escalation };
   });
 
   const kept: VerifiedPattern[] = [];
@@ -254,7 +338,7 @@ export async function runNoveltyGate(params: {
         pattern: ev.pattern,
         groundingVerified: params.groundingVerified,
         blindBaselineSummary: ev.blindBaselines,
-        audit: { ...audit, status: "evaluated", ...(ev.detail ? { noveltyDetail: ev.detail } : {}) },
+        audit: { ...audit, status: "evaluated", ...(ev.detail ? { noveltyDetail: ev.detail } : {}), escalation: ev.escalation },
       });
     } else {
       dropped.push({
@@ -264,6 +348,7 @@ export async function runNoveltyGate(params: {
         reason: audit.reasoning,
         noveltyScore: audit.noveltyScore,
         ...(ev.detail ? { noveltyDetail: ev.detail } : {}),
+        escalation: ev.escalation,
       });
     }
   }

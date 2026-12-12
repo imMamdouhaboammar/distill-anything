@@ -6,6 +6,15 @@ import { countTokens } from "../../core/tokens";
 
 const SKILL_INDEX_HARD_CAP = 1200;
 
+/**
+ * Micro-tier patterns (issue #187) were reproduced by the model after a
+ * hint, so they compile to a single decision-table line carrying their
+ * rule inline instead of a pattern file.
+ */
+export function isMicroPattern(vp: VerifiedPattern): boolean {
+  return vp.audit.status !== "skipped" && vp.audit.escalation?.tier === "micro";
+}
+
 // JSON string syntax is a subset of YAML double-quoted scalar style, so this emits a scalar any YAML parser reads back verbatim.
 function yamlScalar(value: string): string {
   return JSON.stringify(value);
@@ -32,9 +41,8 @@ function buildSkillMarkdown(params: {
   const topCategories = Array.from(new Set(patterns.map((p) => p.pattern.category))).slice(0, 3).join(", ");
   const constraintsSummary = limitWords(operatingConstraints[0] ?? "high reliability or performance is required", 16);
 
-  const rows = patterns.map((vp, idx) => {
-    const num = String(idx + 1).padStart(2, "0");
-    const filename = `${num}-${vp.pattern.id}.md`;
+  let fullIdx = 0;
+  const rows = patterns.map((vp) => {
     const trigger = maxCellWords
       ? limitWords(vp.pattern.whenToApply[0] ?? "", maxCellWords)
       : (vp.pattern.whenToApply[0] ?? "").replace(/\|/g, "/").replace(/\s+/g, " ").trim();
@@ -43,8 +51,17 @@ function buildSkillMarkdown(params: {
       : (vp.pattern.antiTriggers[0] ?? "").replace(/\|/g, "/").replace(/\s+/g, " ").trim();
     // Title is schema-free text: normalize pipes/line breaks like the trigger cells so the 5-column table cannot break.
     const title = vp.pattern.title.replace(/\|/g, "/").replace(/\s+/g, " ").trim();
+    if (isMicroPattern(vp)) {
+      const rule = maxCellWords
+        ? limitWords(vp.pattern.transferableRule, maxCellWords)
+        : vp.pattern.transferableRule.replace(/\|/g, "/").replace(/\s+/g, " ").trim();
+      return `| ${title} | \`${vp.pattern.category}\` | ${trigger} | ${anti} | Micro-trigger: ${rule} |`;
+    }
+    fullIdx += 1;
+    const filename = `${String(fullIdx).padStart(2, "0")}-${vp.pattern.id}.md`;
     return `| ${title} | \`${vp.pattern.category}\` | ${trigger} | ${anti} | [\`${filename}\`](references/patterns/${filename}) |`;
   });
+  const hasMicro = patterns.some(isMicroPattern);
 
   const lines: string[] = [
     "---",
@@ -64,6 +81,7 @@ function buildSkillMarkdown(params: {
     "",
     "## Pattern Decision Table",
     "Load a pattern file from `references/patterns/` ONLY when the trigger condition matches your current task AND no anti-trigger applies. This playbook is additive guidance: if a task falls outside these patterns or triggers an anti-trigger, proceed normally using standard engineering practices.",
+    ...(hasMicro ? ["Rows marked `Micro-trigger:` carry their rule inline; no pattern file exists for them — apply the rule directly when the trigger matches."] : []),
     "",
     "| Pattern | Category | Load When (Trigger) | Skip When (Anti-Trigger) | Reference |",
     "| :--- | :--- | :--- | :--- | :--- |",

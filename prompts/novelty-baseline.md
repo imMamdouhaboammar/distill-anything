@@ -1,5 +1,14 @@
 Language: {{primaryLanguage}}
 Engineering Problem: {{problemStatement}}
+{{#if operatingConstraints}}
+## Operating Constraints
+The solution must operate under these constraints:
+{{operatingConstraints}}
+{{/if}}
+{{#if hint}}
+## Architectural Hint
+Consider this direction: {{hint}}
+{{/if}}
 
 ## Baseline Standard
 Provide the **idiomatic, production-grade solution** that a senior engineer in {{primaryLanguage}} would write from scratch using standard library primitives and well-known language idioms.

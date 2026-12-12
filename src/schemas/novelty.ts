@@ -40,9 +40,32 @@ export const NoveltyDetailSchema = z.object({
   aggregation: z.enum(["median", "min_disagreement"]),
 });
 
+/**
+ * Constraint-escalation outcome (issue #187): how deep the recall probe had
+ * to go before the model reproduced the mechanism. full = not reproduced
+ * even with a hint; micro = reproduced only after a hint (compiles to a
+ * decision-table line, no pattern file); latent = reproduced under
+ * constraint-matched baselines alone (dropped at the novelty gate).
+ */
+export const EscalationDetailSchema = z.object({
+  tier: z.enum(["full", "micro", "latent"]),
+  constraintsUsed: z.boolean(),
+  hintUsed: z.string().min(1).max(120).optional(),
+  probeStage: z.enum(["constraints", "hint", "none"]),
+});
+
+export const NoveltyHintOutputSchema = z.object({
+  hint: z
+    .string()
+    .min(5)
+    .max(120)
+    .describe("A 3-6 word abstract architectural direction (e.g. 'atomic compare-and-swap loop'), never the mechanism itself."),
+});
+
 const EvaluatedAuditSchema = NoveltyJudgeOutputSchema.extend({
   status: z.literal("evaluated").optional(),
   noveltyDetail: NoveltyDetailSchema.optional(),
+  escalation: EscalationDetailSchema.optional(),
 });
 const UnevaluatedAuditSchema = z.object({
   status: z.literal("skipped"),
@@ -87,4 +110,6 @@ export const VerifiedPatternSchema = z.object({
 export type NoveltyJudgeOutput = z.infer<typeof NoveltyJudgeOutputSchema>;
 export type NoveltyAdversaryOutput = z.infer<typeof NoveltyAdversaryOutputSchema>;
 export type NoveltyDetail = z.infer<typeof NoveltyDetailSchema>;
+export type EscalationDetail = z.infer<typeof EscalationDetailSchema>;
+export type NoveltyHintOutput = z.infer<typeof NoveltyHintOutputSchema>;
 export type VerifiedPattern = z.infer<typeof VerifiedPatternSchema>;

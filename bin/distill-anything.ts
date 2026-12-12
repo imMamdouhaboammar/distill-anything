@@ -18,7 +18,7 @@ import { extractPatternsFromFindings } from "../src/stages/03-miner/from-finding
 import { runNoveltyGate } from "../src/stages/04-novelty/judge";
 import { renderPatternFile } from "../src/stages/05-compiler/render-pattern";
 import { writeCompiledArtifact } from "../src/stages/05-compiler/write-patterns";
-import { renderSkillIndex } from "../src/stages/05-compiler/render-skill";
+import { isMicroPattern, renderSkillIndex } from "../src/stages/05-compiler/render-skill";
 import { aggregateMergedMaturity, MergeInputError, MergeNoGroundedPatternsError, mergeSkills } from "../src/stages/06-merge/synthesize";
 import { formatOrgScanTable, scanOrganization } from "../src/stages/org-scan/scanner";
 import {
@@ -660,6 +660,7 @@ async function runNoveltyFilter(params: {
     minNovelty: params.options.minNovelty,
     groundingVerified: params.groundingMode === "verified_disk",
     thorough: params.options.thoroughNovelty,
+    operatingConstraints: params.mined.operatingConstraints,
   });
   return {
     kept: novelty.kept,
@@ -839,10 +840,15 @@ function compileAndWriteSkill(params: {
   budget: BudgetLedger;
   signalBudgets?: SignalBudgetsReport;
 }): DistillReport {
-  const files = params.kept.map((vp, idx) => ({
-    filename: `${String(idx + 1).padStart(2, "0")}-${vp.pattern.id}.md`,
-    markdown: renderPatternFile(vp, params.profile.primaryLanguage).markdown,
-  }));
+  // Micro-tier patterns compile to decision-table lines only (issue #187);
+  // pattern files are numbered sequentially among full patterns, matching
+  // renderSkillIndex.
+  const files = params.kept
+    .filter((vp) => !isMicroPattern(vp))
+    .map((vp, idx) => ({
+      filename: `${String(idx + 1).padStart(2, "0")}-${vp.pattern.id}.md`,
+      markdown: renderPatternFile(vp, params.profile.primaryLanguage).markdown,
+    }));
 
   const { markdown: skillMd, tokenCount: skillIndexTokens } = renderSkillIndex({
     profile: params.profile,

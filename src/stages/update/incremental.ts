@@ -17,7 +17,7 @@ import { DistillReportSchema, type DistillReport, type DroppedPatternLog, type U
 import { groundCandidatePatterns } from "../03-miner/grounder";
 import { runNoveltyGate } from "../04-novelty/judge";
 import { renderPatternFile } from "../05-compiler/render-pattern";
-import { renderSkillIndex } from "../05-compiler/render-skill";
+import { isMicroPattern, renderSkillIndex } from "../05-compiler/render-skill";
 
 const DELTA_TOKEN_CAP = 30_000;
 
@@ -510,6 +510,7 @@ export async function applyIncrementalDecisions(params: {
         minNovelty: params.minNovelty,
         groundingVerified: true,
         thorough: params.thoroughNovelty,
+        operatingConstraints: prior.operatingConstraints,
       });
       verifiedAdditions = novelty.kept;
       updateDropped.push(...novelty.dropped);
@@ -522,10 +523,14 @@ export async function applyIncrementalDecisions(params: {
   }
 
   // Finish novelty, grounding, and rendering before changing any existing pattern.
-  const stagedPatterns = finalPatterns.map((item, idx) => ({
-    filename: `${String(idx + 1).padStart(2, "0")}-${item.vp.pattern.id}.md`,
-    markdown: item.preservedMarkdown ?? renderPatternFile(item.vp, params.report.profile.primaryLanguage).markdown,
-  }));
+  // Micro-tier patterns (issue #187) render as decision-table lines only;
+  // files are numbered sequentially among full patterns, matching renderSkillIndex.
+  const stagedPatterns = finalPatterns
+    .filter((item) => !isMicroPattern(item.vp))
+    .map((item, idx) => ({
+      filename: `${String(idx + 1).padStart(2, "0")}-${item.vp.pattern.id}.md`,
+      markdown: item.preservedMarkdown ?? renderPatternFile(item.vp, params.report.profile.primaryLanguage).markdown,
+    }));
   const writtenFilenames = new Set(stagedPatterns.map((item) => item.filename));
 
   const updatedProfile: RepoProfile = {

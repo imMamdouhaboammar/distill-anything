@@ -63,9 +63,10 @@ function makeEvaluate(samples: NoveltyJudgeOutput[], adversaryStrength = 2) {
   const captured: Captured = { baselineFramings: [], adversaryCalls: [], judgeCalls: [] };
   let judgeIdx = 0;
   const evaluate = {
-    baseline: async (params: { framing?: string }) => {
+    baseline: async (params: { framing?: string | undefined; hint?: string | undefined }) => {
       captured.baselineFramings.push(params.framing);
-      return `Blind baseline (${params.framing ?? "direct"}): guard shared state with a mutex and retry on contention. `.repeat(6);
+      const label = params.hint ? "Hinted baseline" : `Blind baseline (${params.framing ?? "direct"})`;
+      return `${label}: guard shared state with a mutex and retry on contention. `.repeat(6);
     },
     adversary: async (params: { stage: string; maxOutputTokens: number; prompt: string }) => {
       captured.adversaryCalls.push(params);
@@ -83,6 +84,12 @@ function makeEvaluate(samples: NoveltyJudgeOutput[], adversaryStrength = 2) {
       judgeIdx += 1;
       return { object: sample, cost: fakeCost("novelty_judge") };
     },
+    // Issue #187 hint probe: reproduction samples reuse the last score
+    // sample (>= minNovelty in these fixtures), so kept patterns tier full.
+    hint: async () => ({
+      object: { hint: "bounded rejection signal" },
+      cost: fakeCost("novelty_hint"),
+    }),
   };
   return { evaluate, captured };
 }
@@ -210,13 +217,15 @@ describe("novelty gate orchestration (issue #180)", () => {
   it("runs 3 baselines, one adversary pass, and 3 judge samples per pattern", async () => {
     const { kept, captured } = await runGate([judgeSample(4), judgeSample(4), judgeSample(3)]);
 
-    expect(captured.baselineFramings).toHaveLength(3);
-    expect(new Set(captured.baselineFramings).size).toBe(3);
+    // 3 constraint-matched baselines + 1 hinted baseline from the #187 probe.
+    expect(captured.baselineFramings).toHaveLength(4);
+    expect(new Set(captured.baselineFramings.slice(0, 3)).size).toBe(3);
     expect(captured.adversaryCalls).toHaveLength(1);
     expect(captured.adversaryCalls[0]!.stage).toBe("novelty_adversary");
     expect(captured.adversaryCalls[0]!.maxOutputTokens).toBe(400);
-    expect(captured.judgeCalls).toHaveLength(3);
-    for (const call of captured.judgeCalls) {
+    // 3 scoring samples + 3 hint-reproduction samples.
+    expect(captured.judgeCalls).toHaveLength(6);
+    for (const call of captured.judgeCalls.slice(0, 3)) {
       expect(call.stage).toBe("novelty_judge");
       expect(call.maxOutputTokens).toBe(500);
       // All three baselines, the adversarial case, and cited excerpts reach the judge.
@@ -225,6 +234,10 @@ describe("novelty gate orchestration (issue #180)", () => {
       expect(call.prompt).toContain("Blind baseline (hardened)");
       expect(call.prompt).toContain("Bounded queues with rejection are textbook");
       expect(call.prompt).toContain("queue.ts");
+      expect(call.prompt).not.toMatch(/\{\{[a-zA-Z0-9_]+\}\}/);
+    }
+    for (const call of captured.judgeCalls.slice(3)) {
+      expect(call.prompt).toContain("Hinted baseline");
       expect(call.prompt).not.toMatch(/\{\{[a-zA-Z0-9_]+\}\}/);
     }
     expect(kept).toHaveLength(1);
@@ -236,6 +249,7 @@ describe("novelty gate orchestration (issue #180)", () => {
         judgeScores: [4, 4, 3],
         aggregation: "median",
       },
+      escalation: { tier: "full", probeStage: "hint", hintUsed: "bounded rejection signal" },
     });
   });
 
