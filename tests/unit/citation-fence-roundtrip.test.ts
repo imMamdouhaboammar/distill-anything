@@ -206,6 +206,7 @@ export const alsoPlain = 1;
         budget: new BudgetLedger(1.0),
         minNovelty: 4,
         skipNovelty: true,
+        noGuards: true,
       });
       expect(applied.promoted).toBe(1);
 

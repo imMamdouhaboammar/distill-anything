@@ -1,6 +1,6 @@
 import { collectKeptNoveltyAudits, collectPatternEvolutionEntries } from "../../schemas/report";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { basename, extname, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
 import type { BudgetLedger } from "../../core/budget";
 import type { ReasoningEffort } from "../../core/config";
@@ -18,6 +18,7 @@ import { groundCandidatePatterns } from "../03-miner/grounder";
 import { collectPatternEvolution } from "../02-signals/git-evolution";
 import { runNoveltyGate } from "../04-novelty/judge";
 import { renderPatternFile } from "../05-compiler/render-pattern";
+import { generateGuards, guardInputFromPattern, languageForPath, toGuardsReport, writeGuards, type GuardSourceFile } from "../05-compiler/guards";
 import { renderSkillIndex } from "../05-compiler/render-skill";
 
 const DELTA_TOKEN_CAP = 30_000;
@@ -399,6 +400,44 @@ function validateIncrementalDecisions(
 }
 
 /**
+ * Guard verification corpus for incremental updates: every cited file plus
+ * its same-directory siblings on current disk (bounded, containment-checked).
+ * The full-distill path scans the whole ingest file list instead.
+ */
+function collectGuardSourceFiles(analysisRoot: string, patterns: CandidatePattern[]): GuardSourceFile[] {
+  const root = resolve(analysisRoot);
+  const dirs = new Set<string>();
+  for (const pattern of patterns) {
+    for (const citation of pattern.citations) dirs.add(dirname(citation.filePath));
+  }
+  const files: GuardSourceFile[] = [];
+  for (const dir of dirs) {
+    const absDir = resolve(root, dir);
+    if (absDir !== root && !absDir.startsWith(root + sep)) continue;
+    let entries: string[];
+    try {
+      entries = readdirSync(absDir);
+    } catch {
+      continue;
+    }
+    for (const entry of entries.sort()) {
+      if (files.length >= 300) return files;
+      const language = languageForPath(entry);
+      if (!language) continue;
+      const absPath = join(absDir, entry);
+      const stat = statSync(absPath, { throwIfNoEntry: false });
+      if (!stat?.isFile() || stat.size > 512 * 1024) continue;
+      files.push({
+        relPath: relative(root, absPath).split(sep).join("/"),
+        language,
+        content: readFileSync(absPath, "utf8"),
+      });
+    }
+  }
+  return files;
+}
+
+/**
  * Applies incremental update decisions (promote, deprecate, add, unchanged) to
  * an existing skill directory, enforcing grounding and Novelty Gate on new additions.
  */
@@ -411,6 +450,8 @@ export async function applyIncrementalDecisions(params: {
   /** Repository root for git evolution evidence; omitted when history is unavailable. */
   repoRoot?: string | undefined;
   decisions: IncrementalUpdateOutput;
+  modelId?: string | undefined;
+  reasoningEffort?: ReasoningEffort | undefined;
   judgeModelId: string;
   judgeReasoningEffort?: ReasoningEffort | undefined;
   codexPath?: string | undefined;
@@ -419,6 +460,8 @@ export async function applyIncrementalDecisions(params: {
   skipNovelty: boolean;
   thoroughNovelty?: boolean | undefined;
   skipBreakageProof?: boolean | undefined;
+  noGuards?: boolean | undefined;
+  llmCall?: typeof callStructuredLlm | undefined;
 }): Promise<{
   promoted: number;
   added: number;
@@ -555,6 +598,20 @@ export async function applyIncrementalDecisions(params: {
   }));
   const writtenFilenames = new Set(stagedPatterns.map((item) => item.filename));
 
+  // Guards verify against the cited files and their same-directory siblings
+  // on current disk; generation is LLM work, so it also finishes before writes.
+  const guards = params.noGuards
+    ? undefined
+    : await generateGuards({
+        patterns: finalPatterns.map(({ vp }) => guardInputFromPattern(vp.pattern, params.report.profile.primaryLanguage)),
+        sourceFiles: collectGuardSourceFiles(params.analysisRoot, finalPatterns.map(({ vp }) => vp.pattern)),
+        modelId: params.modelId ?? params.judgeModelId,
+        reasoningEffort: params.reasoningEffort,
+        codexPath: params.codexPath,
+        budget: params.budget,
+        llmCall: params.llmCall,
+      });
+
   const updatedProfile: RepoProfile = {
     ...params.report.profile,
     commitSha: params.toSha,
@@ -582,7 +639,7 @@ export async function applyIncrementalDecisions(params: {
     updatedAt: new Date().toISOString(),
   };
 
-  const { keptNoveltyAudits: _previousReceipts, patternEvolution: _previousEvolution, ...baseReport } = params.report;
+  const { keptNoveltyAudits: _previousReceipts, patternEvolution: _previousEvolution, guards: _previousGuards, ...baseReport } = params.report;
   const priorReceiptById = new Map((_previousReceipts ?? []).map((entry) => [entry.patternId, entry]));
   const currentReceipts = finalPatterns.flatMap(({ vp, preservedMarkdown }) => {
     const fresh = collectKeptNoveltyAudits([vp]);
@@ -609,6 +666,7 @@ export async function applyIncrementalDecisions(params: {
     operatingConstraints: prior.operatingConstraints,
     transferableRules: finalPatterns.map(({ vp }) => ({ patternId: vp.pattern.id, rule: vp.pattern.transferableRule })),
     patternsKept: finalPatterns.length,
+    ...(guards ? { guards: toGuardsReport(guards) } : {}),
     noveltyGateSkipped,
     semanticGroundingSkipped: true,
     breakageProofSkipped,
@@ -621,6 +679,7 @@ export async function applyIncrementalDecisions(params: {
   for (const { filename, markdown } of stagedPatterns) {
     writeFileSync(join(patternsDir, filename), markdown);
   }
+  writeGuards(params.outSkillDir, guards?.shipped ?? []);
   writeFileSync(join(params.outSkillDir, "SKILL.md"), skillMd);
   writeFileSync(join(params.outSkillDir, "distill-report.json"), JSON.stringify(updatedReport, null, 2));
   // Remove obsolete names only after the replacement patterns and metadata exist.
@@ -653,6 +712,7 @@ export async function runIncrementalUpdate(params: {
   skipNovelty: boolean;
   thoroughNovelty?: boolean | undefined;
   skipBreakageProof?: boolean | undefined;
+  noGuards?: boolean | undefined;
 }): Promise<IncrementalRunOutcome> {
   const outSkillDir = resolve(params.outDir, params.skillSlug);
   const reportPath = join(outSkillDir, "distill-report.json");
@@ -779,6 +839,8 @@ export async function runIncrementalUpdate(params: {
     analysisRoot: params.analysisRoot,
     repoRoot: params.repoRoot,
     decisions,
+    modelId: params.modelId,
+    reasoningEffort: params.reasoningEffort,
     judgeModelId: params.judgeModelId,
     judgeReasoningEffort: params.judgeReasoningEffort,
     codexPath: params.codexPath,
@@ -787,6 +849,7 @@ export async function runIncrementalUpdate(params: {
     skipNovelty: params.skipNovelty,
     thoroughNovelty: params.thoroughNovelty,
     skipBreakageProof: params.skipBreakageProof,
+    noGuards: params.noGuards,
   });
 
   return {

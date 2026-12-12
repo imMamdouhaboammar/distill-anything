@@ -91,6 +91,15 @@ export async function parseSourceCode<T>(
   }
 }
 
+/**
+ * Loads the tree-sitter grammar for a language (null when unsupported or the
+ * grammar file is unavailable). Shared with the Stage 5 guard verifier so
+ * guard queries execute against the exact grammars Stage 2 parses with.
+ */
+export async function getTreeSitterLanguage(lang: string): Promise<Parser.Language | null> {
+  return getLanguage(lang);
+}
+
 const CRAFT_KEYWORDS: Record<string, RegExp> = {
   rust: /\b(unsafe|macro_rules!|Pin|Unpin|Send|Sync|Atomic[A-Z]\w*|Mutex|RwLock|Arc|NonNull|ManuallyDrop)\b/g,
   typescript: /\b(Proxy|Worker|SharedArrayBuffer|AbortController|WeakMap|WeakRef|FinalizationRegistry|extends Error)\b/g,

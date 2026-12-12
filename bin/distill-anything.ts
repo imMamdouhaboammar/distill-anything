@@ -19,6 +19,7 @@ import { GroundingFailureError, minePatterns, type MiningResult } from "../src/s
 import { extractPatternsFromFindings } from "../src/stages/03-miner/from-findings";
 import { runNoveltyGate } from "../src/stages/04-novelty/judge";
 import { renderPatternFile } from "../src/stages/05-compiler/render-pattern";
+import { generateGuards, guardInputFromPattern, languageForPath, toGuardsReport, writeGuards, type GuardPatternInput, type GuardSourceFile, type GuardsResult } from "../src/stages/05-compiler/guards";
 import { writeCompiledArtifact } from "../src/stages/05-compiler/write-patterns";
 import { renderSkillIndex } from "../src/stages/05-compiler/render-skill";
 import { aggregateMergedMaturity, MergeInputError, MergeNoGroundedPatternsError, mergeSkills } from "../src/stages/06-merge/synthesize";
@@ -534,6 +535,7 @@ function writeMergedArtifacts(
   merged: Awaited<ReturnType<typeof mergeSkills>>,
   exec: ExecutionConfig,
   budget: BudgetLedger,
+  guards?: GuardsResult,
 ): { outSkillDir: string; report: DistillReport } {
   const outSkillDir = resolve(options.out, options.name);
   const patternsDir = join(outSkillDir, "references/patterns");
@@ -542,6 +544,7 @@ function writeMergedArtifacts(
     writeFileSync(join(patternsDir, p.filename), p.markdown);
   }
   writeFileSync(join(outSkillDir, "SKILL.md"), merged.skillMd);
+  writeGuards(outSkillDir, guards?.shipped ?? []);
 
   const totalCandidates = merged.loadedSkills.reduce((s, sk) => s + sk.patterns.length, 0);
   const report: DistillReport = {
@@ -567,6 +570,7 @@ function writeMergedArtifacts(
     groundingFailures: 0,
     patternsKept: merged.compiledPatterns.length,
     patternsDropped: merged.droppedPatterns,
+    ...(guards ? { guards: toGuardsReport(guards) } : {}),
     noveltyGateSkipped: true,
     mergedFrom: merged.loadedSkills.map((s) => ({
       skillSlug: s.report.profile.skillSlug,
@@ -601,7 +605,43 @@ async function handleMergeMode(
       codexPath: exec.codexPath,
       budget,
     });
-    const { outSkillDir, report } = writeMergedArtifacts(options, merged, exec, budget);
+    let guards: GuardsResult | undefined;
+    if (!options.noGuards) {
+      reporter.info(`Generating executable guards for ${merged.compiledPatterns.length} patterns...`);
+      const guardInputs: GuardPatternInput[] = merged.compiledPatterns.map((p) => ({
+        id: p.plan.id,
+        title: p.plan.title,
+        transferableRule: p.plan.transferableRule,
+        antiTriggers: p.plan.antiTriggers,
+        citations: p.citations.map((c) => ({ filePath: c.filePath, verbatimSnippet: c.verbatimSnippet })),
+        language:
+          languageForPath(p.citations[0]?.filePath ?? "") ??
+          merged.loadedSkills[0]?.report.profile.primaryLanguage ??
+          "unknown",
+      }));
+      // Merge has no source checkout: verify guards against the disk-verified
+      // citation corpus carried by the loaded skills.
+      const snippetCorpus: GuardSourceFile[] = merged.loadedSkills.flatMap((skill) =>
+        skill.patterns.flatMap((p) =>
+          p.citations.flatMap((c) => {
+            const language = languageForPath(c.filePath);
+            return language ? [{ relPath: c.filePath, language, content: c.verbatimSnippet }] : [];
+          }),
+        ),
+      );
+      guards = await generateGuards({
+        patterns: guardInputs,
+        sourceFiles: snippetCorpus,
+        modelId: exec.effectiveModel,
+        reasoningEffort: exec.effectiveReasoning,
+        codexPath: exec.codexPath,
+        budget,
+      });
+      reporter.info(
+        `Guards: ${guards.shipped.length} shipped, ${guards.dropped.length} dropped after verification.`,
+      );
+    }
+    const { outSkillDir, report } = writeMergedArtifacts(options, merged, exec, budget, guards);
     reporter.printReport(report);
     await publishAndDiscuss({
       exec,
@@ -657,6 +697,7 @@ async function runRepoIncrementalUpdate(
     skipNovelty: options.skipNovelty,
     thoroughNovelty: options.thoroughNovelty,
     skipBreakageProof: options.noBreakageProof,
+    noGuards: options.noGuards,
   });
 
   if (inc.status === "up_to_date") {
@@ -762,6 +803,7 @@ function writeDistillReport(params: {
   skillIndexTokens: number;
   partialOverlapPatterns?: DistillReport["partialOverlapPatterns"];
   keptPatterns?: VerifiedPattern[];
+  guards?: GuardsResult;
   noveltyGateSkipped?: boolean;
   breakageProofSkipped?: boolean;
   evalGate?: EvalGateReport | undefined;
@@ -792,6 +834,7 @@ function writeDistillReport(params: {
       corroborated: (params.keptPatterns ?? []).filter(({ pattern }) => params.mined.testCorroborations.includes(pattern.id)).length,
     },
     ...(params.mined.testMiningSkippedForBudget ? { testMiningSkippedForBudget: true } : {}),
+    ...(params.guards ? { guards: toGuardsReport(params.guards) } : {}),
     operatingConstraints: params.mined.operatingConstraints,
     transferableRules: (params.keptPatterns ?? []).map(({ pattern }) => ({
       patternId: pattern.id,
@@ -981,6 +1024,7 @@ function compileAndWriteSkill(params: {
   evalGate?: EvalGateReport | undefined;
   breakageProofSkipped?: boolean;
   signalBudgets?: SignalBudgetsReport;
+  guards?: GuardsResult;
 }): DistillReport {
   const { files, skillMd, skillIndexTokens, partialOverlapPatterns } = renderSkillFiles(params);
 
@@ -989,6 +1033,10 @@ function compileAndWriteSkill(params: {
     files,
     writeMetadata: () => {
       writeFileSync(join(params.outSkillDir, "SKILL.md"), skillMd);
+      // Hooks are generated artifacts: always reconcile them with this run's
+      // guard set (empty when --no-guards) so stale guards never outlive the
+      // patterns they were verified against.
+      writeGuards(params.outSkillDir, params.guards?.shipped ?? []);
       return writeDistillReport({
         outSkillDir: params.outSkillDir,
         providerName: params.providerName,
@@ -1002,6 +1050,7 @@ function compileAndWriteSkill(params: {
         skillIndexTokens,
         partialOverlapPatterns,
         keptPatterns: params.kept,
+        ...(params.guards ? { guards: params.guards } : {}),
         noveltyGateSkipped: params.kept.some((vp) => vp.audit.status === "skipped"),
         ...(params.breakageProofSkipped !== undefined ? { breakageProofSkipped: params.breakageProofSkipped } : {}),
         evalGate: params.evalGate,
@@ -1163,6 +1212,26 @@ async function handleDistillMode(
       return 4;
     }
 
+    let guards: GuardsResult | undefined;
+    if (!options.noGuards) {
+      reporter.info(`Generating executable guards for ${kept.length} patterns...`);
+      guards = await generateGuards({
+        patterns: kept.map((vp) => guardInputFromPattern(vp.pattern, stage.profile.primaryLanguage)),
+        sourceFiles: (stage.ingest?.files ?? []).map((f) => ({
+          relPath: f.relPath,
+          language: f.language,
+          content: f.content,
+        })),
+        modelId: exec.effectiveModel,
+        reasoningEffort: exec.effectiveReasoning,
+        codexPath: exec.codexPath,
+        budget,
+      });
+      reporter.info(
+        `Guards: ${guards.shipped.length} shipped, ${guards.dropped.length} dropped after verification.`,
+      );
+    }
+
     const report = compileAndWriteSkill({
       outSkillDir,
       providerName,
@@ -1175,6 +1244,7 @@ async function handleDistillMode(
       breakageProofSkipped,
       budget,
       evalGate: evalGateReport,
+      ...(guards ? { guards } : {}),
       ...(stage.signalBudgets ? { signalBudgets: stage.signalBudgets } : {}),
     });
 
