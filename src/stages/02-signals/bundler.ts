@@ -5,6 +5,7 @@ import { countTokens, formatNumberedLines, truncateToTokens } from "../../core/t
 import { extractCoreArchitectureFiles } from "./ast-graph";
 import { mineHighSignalCommits } from "./git-miner";
 import { buildRepoSkeleton } from "./skeleton";
+import { mineGitHistory } from "./git-miner";
 import { huntEdgeCaseTests } from "./test-hunter";
 
 /** Token budgets for the four signal buckets (A core is total minus B/C/D). */
@@ -121,16 +122,19 @@ export async function buildSignalBundle(params: {
     .split(sep)
     .join("/");
 
-  const commits = ingest.isGitRepo
-    ? mineHighSignalCommits({
+  const mined = ingest.isGitRepo
+    ? mineGitHistory({
         repoRoot: ingest.repoRoot,
-        gitDepth,
+        // Scan the deepened metadata history when ingest provided it.
+        gitDepth: ingest.gitHistoryDepth ?? gitDepth,
         maxCommits,
         tokenBudget: budgets.commits,
         coreFilePaths: prelimCore.coreFilePaths,
+        fileComplexity: prelimCore.fileComplexity,
         subpath: analysisSubpath || undefined,
       })
-    : [];
+    : null;
+  const commits = mined?.commits ?? [];
   const commitsTokens = commits.reduce((sum, c) => sum + c.tokenCount, 0);
 
   const tests = huntEdgeCaseTests({
@@ -171,5 +175,6 @@ export async function buildSignalBundle(params: {
     files: allFiles,
     commits,
     ...(skeleton ? { skeleton } : {}),
+    ...(mined ? { gitHistory: mined.history } : {}),
   };
 }

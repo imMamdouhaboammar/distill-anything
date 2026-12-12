@@ -73,6 +73,18 @@ export const ClusterGapPassSchema = z.object({
   skippedReason: z.literal("budget").optional(),
 });
 
+/** Deep-history hotspot summary recorded when git mining runs. */
+export const GitHistoryReportSchema = z.object({
+  depth: z.number().int().nonnegative(),
+  hotspotFiles: z.array(
+    z.object({
+      path: z.string(),
+      churn: z.number().int().nonnegative(),
+      complexity: z.number().nonnegative(),
+    }),
+  ),
+});
+
 /** Per-cluster mining coverage recorded when clustered mining runs. */
 export const ClusterCoverageSchema = z.object({
   name: z.string(),
@@ -159,6 +171,7 @@ export const DistillReportSchema = z.object({
   outputPath: z.string(),
   groundingMode: GroundingModeSchema.optional(),
   signalBudgets: SignalBudgetsReportSchema.optional(),
+  gitHistory: GitHistoryReportSchema.optional(),
   minNovelty: z.number().int().min(1).max(5).optional(),
   noveltyGateSkipped: z.boolean().optional(),
   semanticGroundingSkipped: z.boolean().optional(),
@@ -191,6 +204,7 @@ export type EvalGateResult = z.infer<typeof EvalGateResultSchema>;
 export type EvalGateReport = z.infer<typeof EvalGateReportSchema>;
 export type SignalBudgetsReport = z.infer<typeof SignalBudgetsReportSchema>;
 export type ClusterGapPass = z.infer<typeof ClusterGapPassSchema>;
+export type GitHistoryReport = z.infer<typeof GitHistoryReportSchema>;
 export type ClusterCoverage = z.infer<typeof ClusterCoverageSchema>;
 export type EvidenceCounts = z.infer<typeof EvidenceCountsSchema>;
 export type DrillDownReport = z.infer<typeof DrillDownReportSchema>;
