@@ -3,6 +3,7 @@ import { PatternEvolutionEntrySchema, PatternEvolutionSchema, type PatternEvolut
 import { BreakageCaseSchema } from "./breakage-proof";
 import { NoveltyDetailSchema, NoveltyJudgeOutputSchema, type VerifiedPattern } from "./novelty";
 import { RepoProfileSchema } from "./repo-profile";
+import { RoutingIndexSchema } from "./routing";
 
 export const StageCostSchema = z.object({
   stage: z.enum(["miner", "miner_drilldown", "semantic_grounder", "novelty_baseline", "novelty_adversary", "novelty_judge", "breakage_prover", "merge_synthesizer", "incremental_updater"]),
@@ -30,6 +31,8 @@ export const EvalGateResultSchema = z.object({
   treatmentScore: z.number().int().min(1).max(5),
   controlScore: z.number().int().min(1).max(5),
   verdict: z.enum(["win", "tie", "lose"]),
+  negativePassed: z.boolean().optional(),
+  negativeReason: z.string().optional(),
 });
 
 /** Per-pattern A/B eval evidence recorded when the eval gate ran (--eval-gate). */
@@ -171,6 +174,7 @@ export const DistillReportSchema = z.object({
   patternsDropped: z.array(DroppedPatternLogSchema),
   /** Cited-file git evolution evidence per kept pattern, when history was available. */
   patternEvolution: z.array(PatternEvolutionEntrySchema).optional(),
+  routingIndex: RoutingIndexSchema.optional(),
   evalGate: EvalGateReportSchema.optional(),
   clusters: z.array(ClusterCoverageSchema).optional(),
   evidenceCounts: EvidenceCountsSchema.optional(),

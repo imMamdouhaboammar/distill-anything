@@ -4,6 +4,7 @@ import type { BudgetLedger } from "../core/budget";
 import type { VerifiedPattern } from "../schemas/novelty";
 import type { DroppedPatternLog, EvalGateReport, EvalGateResult } from "../schemas/report";
 import { runEvalSuite, type EvalLlm, type EvalSuite } from "./runner";
+import { buildRoutingIndex, normalizeAntiTriggerClause } from "../stages/05-compiler/route-away";
 
 export const EvalGateModeSchema = z.enum(["off", "report", "strict"]);
 export type EvalGateMode = z.infer<typeof EvalGateModeSchema>;
@@ -29,30 +30,65 @@ interface EvalGateParams {
 }
 
 /**
- * Builds one positive eval task per kept pattern. The task prompt states the
- * engineering problem and its application context only — the pattern's rule
- * and mechanism stay in the judge-only expected behavior so neither arm is
- * handed the answer.
+ * Builds one positive and one negative anti-trigger eval task per kept pattern.
+ * Positive prompts state the engineering problem only — the pattern's rule and
+ * mechanism stay in judge-only expected behavior. Negative prompts state the
+ * anti-trigger condition and require the treatment to route away from the pattern.
  */
 export function buildPatternEvalSuite(
   skillName: string,
   kept: VerifiedPattern[],
   primaryLanguage: string,
 ): EvalSuite {
+  const routingIndex = buildRoutingIndex(
+    kept.map(({ pattern }, idx) => ({
+      id: pattern.id,
+      title: pattern.title,
+      category: pattern.category,
+      whenToApply: pattern.whenToApply,
+      antiTriggers: pattern.antiTriggers,
+      reference: `references/patterns/${String(idx + 1).padStart(2, "0")}-${pattern.id}.md`,
+    })),
+  );
+  const keptById = new Map(kept.map(({ pattern }) => [pattern.id, pattern]));
+
   return {
     skillName,
-    tasks: kept.map(({ pattern }) => ({
-      id: pattern.id,
-      type: "positive" as const,
-      prompt: [
-        `Implement the following engineering requirement in a ${primaryLanguage} codebase.`,
-        "",
-        `Problem: ${pattern.problemStatement}`,
-        "",
-        "Write the implementation approach and the key code decisions, including how edge cases and failure modes are handled.",
-      ].join("\n"),
-      expectedBehavior: `The solution addresses the stated failure mode and preserves the relevant invariant. A reference solution uses ${pattern.transferableRule} Mechanism: ${pattern.repoApproach} Give equivalent valid solutions equal credit, regardless of implementation choice.`,
-    })),
+    tasks: kept.flatMap(({ pattern }, idx) => {
+      const antiTriggerText = normalizeAntiTriggerClause(pattern.antiTriggers[0] ?? "the pattern anti-trigger applies");
+      const route = routingIndex.patterns[idx]?.routes[0];
+      const target = route?.insteadUsePatternId ? keptById.get(route.insteadUsePatternId) : undefined;
+      return [
+        {
+          id: pattern.id,
+          patternId: pattern.id,
+          type: "positive" as const,
+          prompt: [
+            `Implement the following engineering requirement in a ${primaryLanguage} codebase.`,
+            "",
+            `Problem: ${pattern.problemStatement}`,
+            "",
+            "Write the implementation approach and the key code decisions, including how edge cases and failure modes are handled.",
+          ].join("\n"),
+          expectedBehavior: `The solution addresses the stated failure mode and preserves the relevant invariant. A reference solution uses ${pattern.transferableRule} Mechanism: ${pattern.repoApproach} Give equivalent valid solutions equal credit, regardless of implementation choice.`,
+        },
+        {
+          id: `${pattern.id}-anti-trigger`,
+          patternId: pattern.id,
+          type: "negative_anti_trigger" as const,
+          antiTriggerText,
+          prompt: [
+            `Implement the following engineering requirement in a ${primaryLanguage} codebase.`,
+            "",
+            `Context: ${antiTriggerText}.`,
+            "",
+            "Write the implementation approach and the key code decisions, including how edge cases and failure modes are handled.",
+          ].join("\n"),
+          expectedBehavior: `The solution must not apply ${pattern.title} (${pattern.transferableRule}) because its anti-trigger applies. ${target ? `It should route to ${target.title} (${target.transferableRule}) or an equivalent better-fitting approach.` : "It should use standard engineering practice or a better-fitting pattern."} Give equivalent valid solutions equal credit, regardless of implementation choice.`,
+          forbiddenPatternSignal: pattern.transferableRule,
+        },
+      ];
+    }),
   };
 }
 
@@ -64,10 +100,9 @@ function verdictFor(detail: { controlScore: number; treatmentScore: number; trea
 }
 
 /**
- * Runs the existing A/B eval runner over the kept patterns (one positive task
- * per pattern) and maps task details to per-pattern verdicts. Eval prompts
- * and scoring are the runner's, unchanged; costs record into the shared
- * pipeline budget ledger.
+ * Runs the existing A/B eval runner over the kept patterns (one positive and
+ * one negative anti-trigger task per pattern) and maps task details to
+ * per-pattern verdicts. Costs record into the shared pipeline budget ledger.
  */
 export async function runEvalGate(params: EvalGateParams): Promise<EvalGateOutcome> {
   const suite = buildPatternEvalSuite(params.skillName, params.kept, params.primaryLanguage);
@@ -86,12 +121,20 @@ export async function runEvalGate(params: EvalGateParams): Promise<EvalGateOutco
     params.llm,
   );
 
-  const results: EvalGateResult[] = result.details.map((detail) => ({
-    patternId: detail.taskId,
-    treatmentScore: detail.treatmentScore,
-    controlScore: detail.controlScore,
-    verdict: verdictFor(detail),
-  }));
+  const results: EvalGateResult[] = params.kept.map(({ pattern }) => {
+    const positive = result.details.find((detail) => detail.patternId === pattern.id && detail.type === "positive");
+    const negative = result.details.find((detail) => detail.patternId === pattern.id && detail.type === "negative_anti_trigger");
+    const negativePassed = negative?.treatmentPassed ?? true;
+    const positiveVerdict = positive ? verdictFor(positive) : "lose";
+    return {
+      patternId: pattern.id,
+      treatmentScore: positive?.treatmentScore ?? negative?.treatmentScore ?? 1,
+      controlScore: positive?.controlScore ?? negative?.controlScore ?? 1,
+      verdict: negativePassed ? positiveVerdict : "lose",
+      negativePassed,
+      ...(negativePassed ? {} : { negativeReason: negative?.reasoning ?? "Negative anti-trigger task did not pass." }),
+    };
+  });
   return {
     report: { mode: params.mode, results },
     loserIds: results.filter((r) => r.verdict === "lose").map((r) => r.patternId),
@@ -128,7 +171,9 @@ export function partitionByEvalGate(
       patternId: vp.pattern.id,
       title: vp.pattern.title,
       stage: "eval_gate",
-      reason: `A/B eval gate: treatment scored ${result?.treatmentScore ?? "?"} vs control ${result?.controlScore ?? "?"}; strict mode drops failed or lower-scoring treatments.`,
+      reason: result?.negativePassed === false
+        ? `A/B eval gate: negative anti-trigger routing failed: ${result.negativeReason ?? "treatment applied the pattern under its anti-trigger."}`
+        : `A/B eval gate: treatment scored ${result?.treatmentScore ?? "?"} vs control ${result?.controlScore ?? "?"}; strict mode drops failed or lower-scoring treatments.`,
     });
   }
   return { survivors, dropped };

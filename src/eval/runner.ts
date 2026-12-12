@@ -4,13 +4,16 @@ import { z } from "zod";
 import type { ReasoningEffort } from "../core/config";
 import { BudgetLedger } from "../core/budget";
 import { callStructuredLlm, callTextLlm } from "../core/llm";
+import { antiTriggerTextCovered } from "../stages/05-compiler/route-away";
 
 export const EvalTaskSchema = z.object({
   id: z.string(),
+  patternId: z.string().optional(),
   type: z.enum(["positive", "negative_anti_trigger"]),
   prompt: z.string().min(20),
   expectedBehavior: z.string().min(20),
   forbiddenPatternSignal: z.string().optional(),
+  antiTriggerText: z.string().optional(),
 });
 
 export const EvalSuiteSchema = z.object({
@@ -41,6 +44,7 @@ export interface EvalResult {
   passedShipCriteria: boolean;
   details: Array<{
     taskId: string;
+    patternId: string;
     type: EvalTask["type"];
     controlScore: number;
     treatmentScore: number;
@@ -49,7 +53,7 @@ export interface EvalResult {
   }>;
 }
 
-function loadSkillContext(skillDir: string): string {
+function loadSkillTexts(skillDir: string): { skillMd: string; context: string } {
   const skillMd = readFileSync(join(skillDir, "SKILL.md"), "utf8");
   const patternsDir = join(skillDir, "references/patterns");
   const patternFiles = existsSync(patternsDir)
@@ -59,7 +63,7 @@ function loadSkillContext(skillDir: string): string {
         .map((f) => `### ${f}\n${readFileSync(join(patternsDir, f), "utf8")}`)
         .join("\n\n")
     : "";
-  return `${skillMd}\n\n${patternFiles}`;
+  return { skillMd, context: `${skillMd}\n\n${patternFiles}` };
 }
 
 export interface EvalLlm {
@@ -84,7 +88,7 @@ export async function runEvalSuite(params: {
   budget?: BudgetLedger;
 }, llm: EvalLlm = defaultEvalLlm): Promise<EvalResult> {
   const budget = params.budget ?? new BudgetLedger(params.maxBudgetUsd);
-  const skillContext = loadSkillContext(params.skillDir);
+  const { skillMd, context: skillContext } = loadSkillTexts(params.skillDir);
 
   const details: EvalResult["details"] = [];
   let positiveWins = 0;
@@ -93,6 +97,24 @@ export async function runEvalSuite(params: {
   let negativeTotal = 0;
 
   for (const task of params.suite.tasks) {
+    if (
+      task.type === "negative_anti_trigger" &&
+      task.antiTriggerText &&
+      !antiTriggerTextCovered(skillMd, task.antiTriggerText)
+    ) {
+      negativeTotal += 1;
+      details.push({
+        taskId: task.id,
+        patternId: task.patternId ?? task.id,
+        type: task.type,
+        controlScore: 1,
+        treatmentScore: 1,
+        treatmentPassed: false,
+        reasoning: `Rendered SKILL.md is missing anti-trigger routing text for "${task.antiTriggerText}".`,
+      });
+      continue;
+    }
+
     const control = await llm.text({
       stage: "novelty_baseline",
       modelId: params.targetModelId,
@@ -151,6 +173,7 @@ ${treatment.text}`;
 
     details.push({
       taskId: task.id,
+      patternId: task.patternId ?? task.id,
       type: task.type,
       controlScore: score.controlScore,
       treatmentScore: score.treatmentScore,

@@ -1,8 +1,9 @@
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import type { DistillReport } from "../../schemas/report";
+import type { RoutingIndex } from "../../schemas/routing";
 import { inspectSkillDirectory } from "../../mcp/verify";
 import type { DistillConfig } from "../../core/config";
 
@@ -151,6 +152,26 @@ function inspectPublishArtifact(skillDir: string) {
   return { absDir: result.skillDir, report, files: inspected.files };
 }
 
+/** Adds selection-time anti-trigger routing fields to a generated awesome registry entry. */
+export function applyRoutingSummaryToRegistry(
+  registry: unknown,
+  skillSlug: string,
+  routingIndex: RoutingIndex | undefined,
+): boolean {
+  if (!routingIndex || routingIndex.antiTriggers.length === 0) return false;
+  if (typeof registry !== "object" || registry === null) return false;
+  const skills = (registry as { skills?: unknown }).skills;
+  if (!Array.isArray(skills)) return false;
+  const entry = skills.find(
+    (skill): skill is Record<string, unknown> =>
+      typeof skill === "object" && skill !== null && (skill as { slug?: unknown }).slug === skillSlug,
+  );
+  if (!entry) return false;
+  entry.antiTriggers = routingIndex.antiTriggers;
+  entry.antiTriggerSummary = routingIndex.antiTriggerSummary;
+  return true;
+}
+
 export function validateSkillDirForPublish(skillDir: string): { absDir: string; report: DistillReport } {
   const { absDir, report } = inspectPublishArtifact(skillDir);
   return { absDir, report };
@@ -192,6 +213,20 @@ export function publishSkillToAwesomeRepo(params: {
       throw new PublishError(
         `Awesome repo index rebuild failed: ${(indexRes.stderr || indexRes.stdout || "").trim()}`,
       );
+    }
+    const registryPath = join(workDir, "registry.json");
+    if (existsSync(registryPath)) {
+      let registry: unknown;
+      try {
+        registry = JSON.parse(readFileSync(registryPath, "utf8")) as unknown;
+      } catch (error) {
+        throw new PublishError(
+          `Awesome repo index rebuild produced invalid registry.json: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+      if (applyRoutingSummaryToRegistry(registry, skillSlug, report.routingIndex)) {
+        writeFileSync(registryPath, `${JSON.stringify(registry, null, 2)}\n`);
+      }
     }
   }
 

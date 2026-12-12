@@ -87,6 +87,15 @@ function makeVerified(overrides: Partial<CandidatePattern> = {}): VerifiedPatter
 
 function makeSkillDir(): string {
   const dir = mkdtempSync(join(tmpdir(), "eval-gate-skill-"));
+  writeFileSync(
+    join(dir, "SKILL.md"),
+    "# Test Skill\n\nDo NOT use when every event must be buffered regardless of memory.\n\nApply the pattern only when it fits.",
+  );
+  return dir;
+}
+
+function makeSkillDirMissingAntiTrigger(): string {
+  const dir = mkdtempSync(join(tmpdir(), "eval-gate-skill-missing-anti-"));
   writeFileSync(join(dir, "SKILL.md"), "# Test Skill\n\nApply the pattern only when it fits.");
   return dir;
 }
@@ -104,15 +113,22 @@ const losePattern = () =>
   });
 
 describe("buildPatternEvalSuite", () => {
-  it("builds one positive task per pattern, keyed by pattern id", () => {
+  it("builds one positive and one negative anti-trigger task per pattern", () => {
     const suite = buildPatternEvalSuite("test-skill", [winPattern(), losePattern()], "typescript");
     expect(() => EvalSuiteSchema.parse(suite)).not.toThrow();
     expect(suite.skillName).toBe("test-skill");
-    expect(suite.tasks.map((t) => t.id)).toEqual(["win-pattern", "lose-pattern"]);
-    expect(suite.tasks.every((t) => t.type === "positive")).toBe(true);
+    expect(suite.tasks.map((t) => t.id)).toEqual([
+      "win-pattern",
+      "win-pattern-anti-trigger",
+      "lose-pattern",
+      "lose-pattern-anti-trigger",
+    ]);
+    expect(suite.tasks.filter((t) => t.type === "positive")).toHaveLength(2);
+    expect(suite.tasks.filter((t) => t.type === "negative_anti_trigger")).toHaveLength(2);
+    expect(suite.tasks[1]?.antiTriggerText).toBe("every event must be buffered regardless of memory");
   });
 
-  it("task prompt states the problem without leaking the pattern answer", () => {
+  it("positive task prompt states the problem without leaking the pattern answer", () => {
     const pattern = winPattern();
     const suite = buildPatternEvalSuite("test-skill", [pattern], "typescript");
     const task = suite.tasks[0];
@@ -152,9 +168,9 @@ describe("runEvalGate", () => {
 
     expect(outcome.report.mode).toBe("report");
     expect(outcome.report.results).toEqual([
-      { patternId: "win-pattern", treatmentScore: 5, controlScore: 2, verdict: "win" },
-      { patternId: "tie-pattern", treatmentScore: 3, controlScore: 3, verdict: "tie" },
-      { patternId: "lose-pattern", treatmentScore: 2, controlScore: 4, verdict: "lose" },
+      { patternId: "win-pattern", treatmentScore: 5, controlScore: 2, verdict: "win", negativePassed: true },
+      { patternId: "tie-pattern", treatmentScore: 3, controlScore: 3, verdict: "tie", negativePassed: true },
+      { patternId: "lose-pattern", treatmentScore: 2, controlScore: 4, verdict: "lose", negativePassed: true },
     ]);
     expect(outcome.loserIds).toEqual(["lose-pattern"]);
   });
@@ -172,8 +188,8 @@ describe("runEvalGate", () => {
       budget,
       llm: makeFakeLlm(),
     });
-    // control + treatment + judge = 3 recorded calls
-    expect(budget.getEntries()).toHaveLength(3);
+    // positive + negative tasks each record control + treatment + judge = 6 calls
+    expect(budget.getEntries()).toHaveLength(6);
     expect(budget.getTotalCostUsd()).toBeGreaterThan(0);
   });
 });
@@ -254,7 +270,26 @@ describe("runEvalGateIfEnabled", () => {
       llm,
     });
     expect(outcome?.report.results).toHaveLength(1);
-    expect(llm.calls).toBe(3);
+    expect(llm.calls).toBe(6);
+  });
+
+  it("fails the negative check without LLM calls when SKILL.md lacks anti-trigger text", async () => {
+    const llm = makeFakeLlm();
+    const outcome = await runEvalGate({
+      mode: "strict",
+      skillDir: makeSkillDirMissingAntiTrigger(),
+      skillName: "test-skill",
+      kept: [winPattern()],
+      primaryLanguage: "typescript",
+      targetModelId: "codex:gpt-5",
+      judgeModelId: "codex:gpt-5",
+      budget: new BudgetLedger(50),
+      llm,
+    });
+    expect(outcome.report.results[0]).toMatchObject({ verdict: "lose", negativePassed: false });
+    expect(outcome.report.results[0]?.negativeReason).toContain("missing anti-trigger routing text");
+    expect(outcome.loserIds).toEqual(["win-pattern"]);
+    expect(llm.calls).toBe(3); // positive task only; negative check is deterministic
   });
 });
 
@@ -272,7 +307,7 @@ describe("runEvalSuite shared budget", () => {
       },
       makeFakeLlm(),
     );
-    expect(budget.getEntries()).toHaveLength(3);
+    expect(budget.getEntries()).toHaveLength(6);
   });
 });
 

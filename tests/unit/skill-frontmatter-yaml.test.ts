@@ -72,7 +72,7 @@ function parseFrontmatter(markdown: string): { name: string; description: string
 }
 
 function expectedDescription(profile: RepoProfile, constraintSummary: string): string {
-  return `Engineering playbook distilled from ${profile.repoName} (${profile.primaryLanguage}, ${profile.maturity.classification}). Use when designing or reviewing concurrency where ${constraintSummary}.`;
+  return `Engineering playbook distilled from ${profile.repoName} (${profile.primaryLanguage}, ${profile.maturity.classification}). Use when designing or reviewing concurrency where ${constraintSummary}. Do NOT use when concurrency is low.`;
 }
 
 describe("SKILL.md YAML frontmatter serialization", () => {

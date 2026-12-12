@@ -562,7 +562,7 @@ export async function applyIncrementalDecisions(params: {
   };
 
   const noveltyGateSkipped = finalPatterns.some(({ vp }) => vp.audit.status === "skipped");
-  const { markdown: skillMd, tokenCount: skillIndexTokens } = renderSkillIndex({
+  const { markdown: skillMd, tokenCount: skillIndexTokens, routingIndex } = renderSkillIndex({
     profile: updatedProfile,
     operatingConstraints: prior.operatingConstraints,
     patterns: finalPatterns.map((f) => f.vp),
@@ -609,6 +609,7 @@ export async function applyIncrementalDecisions(params: {
     operatingConstraints: prior.operatingConstraints,
     transferableRules: finalPatterns.map(({ vp }) => ({ patternId: vp.pattern.id, rule: vp.pattern.transferableRule })),
     patternsKept: finalPatterns.length,
+    routingIndex,
     noveltyGateSkipped,
     semanticGroundingSkipped: true,
     breakageProofSkipped,
