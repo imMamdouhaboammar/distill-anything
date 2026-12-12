@@ -87,6 +87,8 @@ export async function extractPatternsFromFindings(params: FromFindingsParams): P
         droppedBySemanticGrounder: [],
         semanticGroundingNotes: [],
         semanticGroundingSkipped: true,
+        evidenceCounts: { source: object.patterns.length, test: 0 },
+        testCorroborations: [],
       };
     }
 
@@ -119,6 +121,8 @@ export async function extractPatternsFromFindings(params: FromFindingsParams): P
         droppedBySemanticGrounder: semantic.dropped,
         semanticGroundingNotes: semantic.notes,
         semanticGroundingSkipped: semanticSkipped,
+        evidenceCounts: { source: semantic.kept.length, test: 0 },
+        testCorroborations: [],
       };
     }
 

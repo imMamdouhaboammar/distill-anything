@@ -10,6 +10,8 @@ import findingsStructurer from "../../prompts/findings-structurer.md" with { typ
 import incrementalUpdater from "../../prompts/incremental-updater.md" with { type: "text" };
 import mergeSynthesizer from "../../prompts/merge-synthesizer.md" with { type: "text" };
 import minerSystem from "../../prompts/miner-system.md" with { type: "text" };
+import minerTestsSystem from "../../prompts/miner-tests-system.md" with { type: "text" };
+import minerTestsUser from "../../prompts/miner-tests-user.md" with { type: "text" };
 import minerUser from "../../prompts/miner-user.md" with { type: "text" };
 import noveltyBaseline from "../../prompts/novelty-baseline.md" with { type: "text" };
 import noveltyAdversary from "../../prompts/novelty-adversary.md" with { type: "text" };
@@ -32,6 +34,8 @@ export const EMBEDDED_PROMPTS: Record<string, string> = {
   "incremental-updater.md": incrementalUpdater,
   "merge-synthesizer.md": mergeSynthesizer,
   "miner-system.md": minerSystem,
+  "miner-tests-system.md": minerTestsSystem,
+  "miner-tests-user.md": minerTestsUser,
   "miner-user.md": minerUser,
   "novelty-baseline.md": noveltyBaseline,
   "novelty-adversary.md": noveltyAdversary,

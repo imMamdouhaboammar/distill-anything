@@ -55,6 +55,13 @@ export const ClusterCoverageSchema = z.object({
   dropped: z.number().int().nonnegative(),
 });
 
+/** Grounded patterns kept per evidence class (additive; absent in older reports). */
+export const EvidenceCountsSchema = z.object({
+  source: z.number().int().nonnegative(),
+  test: z.number().int().nonnegative(),
+  corroborated: z.number().int().nonnegative(),
+});
+
 export const UpdateHistoryEntrySchema = z.object({
   fromSha: z.string(),
   toSha: z.string(),
@@ -104,6 +111,7 @@ export const DistillReportSchema = z.object({
   patternsKept: z.number().int().nonnegative(),
   patternsDropped: z.array(DroppedPatternLogSchema),
   clusters: z.array(ClusterCoverageSchema).optional(),
+  evidenceCounts: EvidenceCountsSchema.optional(),
   partialOverlapPatterns: z.array(PartialOverlapPatternLogSchema).optional(),
   mergedFrom: z.array(MergedSourceInfoSchema).optional(),
   updateHistory: z.array(UpdateHistoryEntrySchema).optional(),
@@ -117,6 +125,7 @@ export const DistillReportSchema = z.object({
 export type GroundingMode = z.infer<typeof GroundingModeSchema>;
 export type SignalBudgetsReport = z.infer<typeof SignalBudgetsReportSchema>;
 export type ClusterCoverage = z.infer<typeof ClusterCoverageSchema>;
+export type EvidenceCounts = z.infer<typeof EvidenceCountsSchema>;
 export type StageCost = z.infer<typeof StageCostSchema>;
 export type DroppedPatternLog = z.infer<typeof DroppedPatternLogSchema>;
 export type SemanticGroundingNote = z.infer<typeof SemanticGroundingNoteSchema>;

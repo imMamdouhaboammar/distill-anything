@@ -701,6 +701,11 @@ function writeDistillReport(params: {
     groundingFailures: params.mined.groundingFailures,
     patternsKept: params.patternsKept,
     patternsDropped: params.dropped,
+    evidenceCounts: {
+      source: params.mined.evidenceCounts.source,
+      test: params.mined.evidenceCounts.test,
+      corroborated: params.mined.testCorroborations.length,
+    },
     operatingConstraints: params.mined.operatingConstraints,
     transferableRules: (params.keptPatterns ?? []).map(({ pattern }) => ({
       patternId: pattern.id,
@@ -770,7 +775,7 @@ async function runRepoOrFindingsMining(
       budgets,
     });
     if (options.dryRun) {
-      reporter.printDryRun(bundle, exec.effectiveModel, budget);
+      reporter.printDryRun(bundle, exec.effectiveModel, budget, options.testMining);
       return { ingest, earlyExitCode: 0 };
     }
     reporter.info(`Mining patterns with ${exec.effectiveModel}...`);
@@ -783,6 +788,7 @@ async function runRepoOrFindingsMining(
       budget,
       clustered: options.clustered,
       skipSemanticGrounding: options.noSemanticGrounding,
+      skipTestMining: !options.testMining,
     });
     return {
       ingest,
