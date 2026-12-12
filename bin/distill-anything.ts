@@ -13,7 +13,7 @@ import { CodexNotFoundError, discoverCodex, type CodexDiscoveryResult } from "..
 import { loadConfig, saveConfig, type DistillConfig, type ReasoningEffort } from "../src/core/config";
 import { InvalidModelError, MissingApiKeyError, parseModelId, validateApiKeys } from "../src/core/llm";
 import { ingestRepository, toKebabSlug, type IngestResult } from "../src/stages/01-ingest";
-import { buildSignalBundle } from "../src/stages/02-signals/bundler";
+import { buildSignalBundle, resolveSignalBudgets } from "../src/stages/02-signals/bundler";
 import { GroundingFailureError, minePatterns, type MiningResult } from "../src/stages/03-miner/extract";
 import { extractPatternsFromFindings } from "../src/stages/03-miner/from-findings";
 import { runNoveltyGate } from "../src/stages/04-novelty/judge";
@@ -33,7 +33,7 @@ import { runIncrementalUpdate } from "../src/stages/update/incremental";
 import { partitionByEvalGate, runEvalGateIfEnabled, type EvalGateOutcome } from "../src/eval/gate";
 import { skippedNoveltyAudit, type VerifiedPattern } from "../src/schemas/novelty";
 import type { RepoProfile } from "../src/schemas/repo-profile";
-import type { DistillReport, DroppedPatternLog, EvalGateReport, GroundingMode } from "../src/schemas/report";
+import { collectKeptNoveltyAudits, type DistillReport, type DroppedPatternLog, type EvalGateReport, type GroundingMode, type SignalBudgetsReport } from "../src/schemas/report";
 
 function buildUngroundedProfile(findingsFile: string, nameOverride?: string): RepoProfile {
   const base = basename(findingsFile, extname(findingsFile));
@@ -591,6 +591,7 @@ async function runRepoIncrementalUpdate(
     budget,
     minNovelty: options.minNovelty,
     skipNovelty: options.skipNovelty,
+    thoroughNovelty: options.thoroughNovelty,
   });
 
   if (inc.status === "up_to_date") {
@@ -647,7 +648,7 @@ async function runNoveltyFilter(params: {
       blindBaselineSummary: "Skipped via --skip-novelty",
       audit: skippedNoveltyAudit(),
     }));
-    return { kept, dropped: [...params.mined.droppedByGrounder] };
+    return { kept, dropped: [...params.mined.droppedByGrounder, ...params.mined.droppedBySemanticGrounder] };
   }
 
   params.reporter.info(
@@ -662,10 +663,11 @@ async function runNoveltyFilter(params: {
     budget: params.budget,
     minNovelty: params.options.minNovelty,
     groundingVerified: params.groundingMode === "verified_disk",
+    thorough: params.options.thoroughNovelty,
   });
   return {
     kept: novelty.kept,
-    dropped: [...params.mined.droppedByGrounder, ...novelty.dropped],
+    dropped: [...params.mined.droppedByGrounder, ...params.mined.droppedBySemanticGrounder, ...novelty.dropped],
   };
 }
 
@@ -684,6 +686,7 @@ function writeDistillReport(params: {
   keptPatterns?: VerifiedPattern[];
   noveltyGateSkipped?: boolean;
   evalGate?: EvalGateReport | undefined;
+  signalBudgets?: SignalBudgetsReport;
 }): DistillReport {
   const report: DistillReport = {
     version: "1.0",
@@ -692,8 +695,13 @@ function writeDistillReport(params: {
     profile: params.profile,
     outputPath: params.outSkillDir,
     groundingMode: params.groundingMode,
+    ...(params.signalBudgets ? { signalBudgets: params.signalBudgets } : {}),
     minNovelty: params.minNovelty,
     noveltyGateSkipped: params.noveltyGateSkipped ?? false,
+    semanticGroundingSkipped: params.mined.semanticGroundingSkipped,
+    ...(params.mined.semanticGroundingNotes.length > 0
+      ? { semanticGroundingNotes: params.mined.semanticGroundingNotes }
+      : {}),
     totalCandidatesExtracted: params.mined.totalCandidatesExtracted,
     groundingFailures: params.mined.groundingFailures,
     patternsKept: params.patternsKept,
@@ -713,6 +721,11 @@ function writeDistillReport(params: {
   if (params.evalGate) {
     report.evalGate = params.evalGate;
   }
+  if (params.mined.clusters) {
+    report.clusters = params.mined.clusters;
+  }
+  const keptNoveltyAudits = collectKeptNoveltyAudits(params.keptPatterns ?? []);
+  if (keptNoveltyAudits.length > 0) report.keptNoveltyAudits = keptNoveltyAudits;
   writeFileSync(join(params.outSkillDir, "distill-report.json"), JSON.stringify(report, null, 2));
   return report;
 }
@@ -725,6 +738,7 @@ type MiningStageResult =
       profile: RepoProfile;
       mined: MiningResult;
       groundingMode: GroundingMode;
+      signalBudgets?: SignalBudgetsReport;
     };
 
 async function runRepoOrFindingsMining(
@@ -755,11 +769,13 @@ async function runRepoOrFindingsMining(
       return { ingest, earlyExitCode: incCode };
     }
     reporter.info("Extracting deterministic signals (AST + Git + Tests)...");
+    const budgets = resolveSignalBudgets(options.deep);
     const bundle = await buildSignalBundle({
       ingest,
       maxFiles: options.maxFiles,
       maxCommits: options.maxCommits,
       gitDepth: options.gitDepth,
+      budgets,
     });
     if (options.dryRun) {
       reporter.printDryRun(bundle, exec.effectiveModel, budget);
@@ -773,8 +789,16 @@ async function runRepoOrFindingsMining(
       reasoningEffort: exec.effectiveReasoning,
       codexPath: exec.codexPath,
       budget,
+      clustered: options.clustered,
+      skipSemanticGrounding: options.noSemanticGrounding,
     });
-    return { ingest, profile: bundle.profile, mined, groundingMode: "verified_disk" };
+    return {
+      ingest,
+      profile: bundle.profile,
+      mined,
+      groundingMode: "verified_disk",
+      signalBudgets: { ...budgets, maxFiles: options.maxFiles },
+    };
   }
 
   let ingest: IngestResult | undefined;
@@ -806,6 +830,7 @@ async function runRepoOrFindingsMining(
     reasoningEffort: exec.effectiveReasoning,
     codexPath: exec.codexPath,
     budget,
+    skipSemanticGrounding: options.noSemanticGrounding,
   });
   return { ingest, profile, mined, groundingMode };
 }
@@ -833,6 +858,7 @@ function renderSkillFiles(params: {
     patterns: params.kept,
     unverified: params.options.skipNovelty,
     groundingMode: params.groundingMode,
+    semanticGroundingSkipped: params.mined.semanticGroundingSkipped,
   });
 
   const partialOverlapPatterns = params.kept
@@ -858,6 +884,7 @@ function compileAndWriteSkill(params: {
   dropped: DroppedPatternLog[];
   budget: BudgetLedger;
   evalGate?: EvalGateReport | undefined;
+  signalBudgets?: SignalBudgetsReport;
 }): DistillReport {
   const { files, skillMd, skillIndexTokens, partialOverlapPatterns } = renderSkillFiles(params);
 
@@ -881,6 +908,7 @@ function compileAndWriteSkill(params: {
         keptPatterns: params.kept,
         noveltyGateSkipped: params.kept.some((vp) => vp.audit.status === "skipped"),
         evalGate: params.evalGate,
+        ...(params.signalBudgets ? { signalBudgets: params.signalBudgets } : {}),
       });
     },
   });
@@ -988,7 +1016,7 @@ async function handleDistillMode(
 
     if (finalKept.length === 0) {
       if (existsSync(join(outSkillDir, "SKILL.md"))) {
-        reporter.error("Zero patterns survived the Novelty Gate. Existing skill left unchanged.");
+        reporter.error("Zero patterns passed verification. Existing skill left unchanged.");
         return 4;
       }
       writeDistillReport({
@@ -1004,8 +1032,9 @@ async function handleDistillMode(
         budget,
         skillIndexTokens: 0,
         evalGate: evalGateReport,
+        ...(stage.signalBudgets ? { signalBudgets: stage.signalBudgets } : {}),
       });
-      reporter.error("Zero patterns survived the Novelty Gate. Wrote distill-report.json.");
+      reporter.error("Zero patterns passed verification. Wrote distill-report.json.");
       return 4;
     }
 
@@ -1020,6 +1049,7 @@ async function handleDistillMode(
       dropped: finalDropped,
       budget,
       evalGate: evalGateReport,
+      ...(stage.signalBudgets ? { signalBudgets: stage.signalBudgets } : {}),
     });
 
     reporter.printReport(report);

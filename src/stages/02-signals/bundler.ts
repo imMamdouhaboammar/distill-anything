@@ -6,10 +6,32 @@ import { extractCoreArchitectureFiles } from "./ast-graph";
 import { mineHighSignalCommits } from "./git-miner";
 import { huntEdgeCaseTests } from "./test-hunter";
 
-const TOTAL_SIGNAL_BUDGET = 60_000;
-const BUCKET_B_BUDGET = 15_000;
-const BUCKET_C_BUDGET = 10_000;
-const BUCKET_D_BUDGET = 5_000;
+/** Token budgets for the four signal buckets (A core is total minus B/C/D). */
+export interface SignalBudgets {
+  total: number;
+  commits: number;
+  tests: number;
+  docs: number;
+}
+
+export const DEFAULT_SIGNAL_BUDGETS: SignalBudgets = {
+  total: 60_000,
+  commits: 15_000,
+  tests: 10_000,
+  docs: 5_000,
+};
+
+/** Accuracy-first budgets for `--deep`: every bucket scaled 4x. */
+export const DEEP_SIGNAL_BUDGETS: SignalBudgets = {
+  total: 240_000,
+  commits: 60_000,
+  tests: 40_000,
+  docs: 20_000,
+};
+
+export function resolveSignalBudgets(deep: boolean): SignalBudgets {
+  return deep ? DEEP_SIGNAL_BUDGETS : DEFAULT_SIGNAL_BUDGETS;
+}
 
 function extractArchitectureDocs(
   files: DiscoveredFile[],
@@ -61,14 +83,16 @@ function extractArchitectureDocs(
   return selected;
 }
 
-/** Assembles the deterministic <=60k token SignalBundle across Buckets A-D. */
+/** Assembles the deterministic SignalBundle across Buckets A-D within budgets. */
 export async function buildSignalBundle(params: {
   ingest: IngestResult;
   maxFiles: number;
   maxCommits: number;
   gitDepth: number;
+  budgets?: SignalBudgets;
 }): Promise<SignalBundle> {
   const { ingest, maxFiles, maxCommits, gitDepth } = params;
+  const budgets = params.budgets ?? DEFAULT_SIGNAL_BUDGETS;
 
   // All bucket quotas derive from the single --max-files budget so their sum
   // never exceeds it: core keeps its majority share, tests their quarter,
@@ -77,11 +101,11 @@ export async function buildSignalBundle(params: {
   const maxTestFiles = Math.floor(maxFiles * 0.25);
   const maxDocFiles = Math.max(0, maxFiles - maxCoreFiles - maxTestFiles);
 
-  const docs = extractArchitectureDocs(ingest.files, BUCKET_D_BUDGET, maxDocFiles);
+  const docs = extractArchitectureDocs(ingest.files, budgets.docs, maxDocFiles);
   const docsTokens = docs.reduce((sum, d) => sum + d.tokenCount, 0);
 
   // Preliminary core selection to inform test-hunter and git-miner
-  const prelimCoreBudget = TOTAL_SIGNAL_BUDGET - BUCKET_B_BUDGET - BUCKET_C_BUDGET - docsTokens;
+  const prelimCoreBudget = budgets.total - budgets.commits - budgets.tests - docsTokens;
   const prelimCore = await extractCoreArchitectureFiles({
     files: ingest.files,
     maxFiles: maxCoreFiles,
@@ -99,7 +123,7 @@ export async function buildSignalBundle(params: {
         repoRoot: ingest.repoRoot,
         gitDepth,
         maxCommits,
-        tokenBudget: BUCKET_B_BUDGET,
+        tokenBudget: budgets.commits,
         coreFilePaths: prelimCore.coreFilePaths,
         subpath: analysisSubpath || undefined,
       })
@@ -110,12 +134,12 @@ export async function buildSignalBundle(params: {
     files: ingest.files,
     coreFilePaths: prelimCore.coreFilePaths,
     maxFiles: maxTestFiles,
-    tokenBudget: BUCKET_C_BUDGET,
+    tokenBudget: budgets.tests,
   });
   const testsTokens = tests.reduce((sum, t) => sum + t.tokenCount, 0);
 
   // Unused tokens from Buckets B/C/D roll over into Bucket A
-  const finalCoreBudget = TOTAL_SIGNAL_BUDGET - commitsTokens - testsTokens - docsTokens;
+  const finalCoreBudget = budgets.total - commitsTokens - testsTokens - docsTokens;
   const core =
     finalCoreBudget > prelimCoreBudget
       ? await extractCoreArchitectureFiles({

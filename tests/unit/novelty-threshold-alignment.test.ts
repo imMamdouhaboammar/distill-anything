@@ -26,6 +26,13 @@ const evaluate = {
     capturedJudgePrompt = params.prompt;
     return { object: judgeAudit, cost: fakeCost };
   },
+  adversary: async () => ({
+    object: {
+      standardPracticeCase: "A mutex-guarded queue is standard practice; the case rests on the baseline.",
+      strength: 3,
+    },
+    cost: fakeCost,
+  }),
   baseline: async () =>
     "The standard approach guards shared state with a mutex and retries on contention. ".repeat(10),
 };
