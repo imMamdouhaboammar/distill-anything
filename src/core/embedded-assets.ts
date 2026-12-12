@@ -9,6 +9,7 @@
 import findingsStructurer from "../../prompts/findings-structurer.md" with { type: "text" };
 import incrementalUpdater from "../../prompts/incremental-updater.md" with { type: "text" };
 import mergeSynthesizer from "../../prompts/merge-synthesizer.md" with { type: "text" };
+import mergeTensions from "../../prompts/merge-tensions.md" with { type: "text" };
 import minerSystem from "../../prompts/miner-system.md" with { type: "text" };
 import minerTestsSystem from "../../prompts/miner-tests-system.md" with { type: "text" };
 import minerTestsUser from "../../prompts/miner-tests-user.md" with { type: "text" };
@@ -22,8 +23,11 @@ import noveltyJudge from "../../prompts/novelty-judge.md" with { type: "text" };
 import breakageProver from "../../prompts/breakage-prover.md" with { type: "text" };
 import noveltyHint from "../../prompts/novelty-hint.md" with { type: "text" };
 import noveltyHintJudge from "../../prompts/novelty-hint-judge.md" with { type: "text" };
+import evalRepair from "../../prompts/eval-repair.md" with { type: "text" };
 import semanticGrounderSystem from "../../prompts/semantic-grounder-system.md" with { type: "text" };
 import semanticGrounderUser from "../../prompts/semantic-grounder-user.md" with { type: "text" };
+import docClaims from "../../prompts/doc-claims.md" with { type: "text" };
+import docConflict from "../../prompts/doc-conflict.md" with { type: "text" };
 
 import cppGrammar from "../../grammars/tree-sitter-cpp.wasm" with { type: "file" };
 import goGrammar from "../../grammars/tree-sitter-go.wasm" with { type: "file" };
@@ -38,6 +42,7 @@ export const EMBEDDED_PROMPTS: Record<string, string> = {
   "findings-structurer.md": findingsStructurer,
   "incremental-updater.md": incrementalUpdater,
   "merge-synthesizer.md": mergeSynthesizer,
+  "merge-tensions.md": mergeTensions,
   "miner-system.md": minerSystem,
   "miner-tests-system.md": minerTestsSystem,
   "miner-tests-user.md": minerTestsUser,
@@ -51,8 +56,11 @@ export const EMBEDDED_PROMPTS: Record<string, string> = {
   "breakage-prover.md": breakageProver,
   "novelty-hint.md": noveltyHint,
   "novelty-hint-judge.md": noveltyHintJudge,
+  "eval-repair.md": evalRepair,
   "semantic-grounder-system.md": semanticGrounderSystem,
   "semantic-grounder-user.md": semanticGrounderUser,
+  "doc-claims.md": docClaims,
+  "doc-conflict.md": docConflict,
 };
 
 /** Grammar file paths keyed by file name in `grammars/` (a `$bunfs` path

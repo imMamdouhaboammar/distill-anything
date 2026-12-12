@@ -20,6 +20,11 @@ The first pass produced no grounded patterns for this cluster. Focus only on mec
 ## Source Files (1-indexed line numbers)
 {{filesSection}}
 
+{{#if invariantsSection}}
+## Type & State Invariants (design evidence; cite these like source files)
+{{invariantsSection}}
+{{/if}}
+
 {{#if drillDownSection}}
 ## Drill-Down Fetches (requested from the repo skeleton; true line numbers)
 {{drillDownSection}}

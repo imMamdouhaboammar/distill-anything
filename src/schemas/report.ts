@@ -1,11 +1,13 @@
 import { z } from "zod";
+import { PatternWordingSchema } from "./eval-repair";
 import { PatternEvolutionEntrySchema, PatternEvolutionSchema, type PatternEvolutionEntry } from "./git-evolution";
 import { BreakageCaseSchema } from "./breakage-proof";
+import { DocConflictFindingSchema } from "./doc-conflicts";
 import { EscalationDetailSchema, NoveltyDetailSchema, NoveltyJudgeOutputSchema, StructuralPrefilterSchema, type VerifiedPattern } from "./novelty";
 import { RepoProfileSchema } from "./repo-profile";
 
 export const StageCostSchema = z.object({
-  stage: z.enum(["miner", "miner_drilldown", "semantic_grounder", "novelty_baseline", "novelty_adversary", "novelty_judge", "novelty_hint", "breakage_prover", "injection_scan", "merge_synthesizer", "incremental_updater"]),
+  stage: z.enum(["miner", "miner_drilldown", "semantic_grounder", "doc_claims", "doc_conflict", "novelty_baseline", "novelty_adversary", "novelty_judge", "novelty_hint", "breakage_prover", "injection_scan", "eval_repair", "merge_synthesizer", "merge_tensions", "incremental_updater"]),
   model: z.string(),
   inputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
@@ -39,6 +41,22 @@ export const EvalGateReportSchema = z.object({
   mode: z.enum(["report", "strict"]),
   results: z.array(EvalGateResultSchema),
   survivorRetest: z.array(EvalGateResultSchema).optional(),
+});
+
+/**
+ * One eval-repair attempt record (--eval-repair): the bounded feedback loop
+ * that rewrites a losing pattern's trigger/anti-trigger/rule wording and
+ * re-evaluates. `before` is the wording at loop entry; `after` is the last
+ * attempted rewrite (the shipped wording when outcome is "repaired").
+ */
+export const EvalRepairRecordSchema = z.object({
+  patternId: z.string(),
+  rounds: z.number().int().min(1).max(2),
+  outcome: z.enum(["repaired", "unrepairable", "rejected_regression", "rejected_grounding", "rejected_token_cap"]),
+  failingTasks: z.array(z.string()),
+  reason: z.string().optional(),
+  before: PatternWordingSchema.optional(),
+  after: PatternWordingSchema.optional(),
 });
 
 export const PartialOverlapPatternLogSchema = z.object({
@@ -113,6 +131,15 @@ export const MergedSourceInfoSchema = z.object({
   worktreeStatus: RepoProfileSchema.shape.worktreeStatus,
 });
 
+/** Cross-repo architectural tension recorded at merge time; resolved iff a distinguishing constraint governs the choice. */
+export const MergeTensionReportSchema = z.object({
+  patternA: z.string().min(1),
+  patternB: z.string().min(1),
+  tension: z.string().min(1),
+  distinguishingConstraint: z.string().min(1).optional(),
+  resolved: z.boolean(),
+});
+
 export const KeptNoveltyAuditSchema = z.object({
   patternId: z.string(),
   audit: NoveltyJudgeOutputSchema.extend({
@@ -156,6 +183,12 @@ export const DrillDownReportSchema = z.object({
   ),
 });
 
+/** Type/state invariants detected in Stage 2 and offered as mining evidence. */
+export const InvariantsDetectedSchema = z.object({
+  count: z.number().int().nonnegative(),
+  kinds: z.array(z.string()),
+});
+
 export const DistillReportSchema = z.object({
   version: z.literal("1.0"),
   tool: z.string().optional(),
@@ -176,13 +209,24 @@ export const DistillReportSchema = z.object({
   patternsDropped: z.array(DroppedPatternLogSchema),
   /** Cited-file git evolution evidence per kept pattern, when history was available. */
   patternEvolution: z.array(PatternEvolutionEntrySchema).optional(),
+  /** Verified doc-vs-code contradictions (issue #207); code wins, docs flagged stale. */
+  docConflicts: z.array(DocConflictFindingSchema).optional(),
+  /** Doc claims whose quotes verified on disk and were checked against code. */
+  docClaimsChecked: z.number().int().nonnegative().optional(),
+  /** Checked doc claims the code evidence could not settle. */
+  docClaimsUnverifiable: z.number().int().nonnegative().optional(),
+  docConflictsSkippedForBudget: z.literal(true).optional(),
   evalGate: EvalGateReportSchema.optional(),
+  evalRepairs: z.array(EvalRepairRecordSchema).optional(),
   clusters: z.array(ClusterCoverageSchema).optional(),
   evidenceCounts: EvidenceCountsSchema.optional(),
   testMiningSkippedForBudget: z.literal(true).optional(),
   drillDown: DrillDownReportSchema.optional(),
+  invariantsDetected: InvariantsDetectedSchema.optional(),
   partialOverlapPatterns: z.array(PartialOverlapPatternLogSchema).optional(),
   mergedFrom: z.array(MergedSourceInfoSchema).optional(),
+  /** Cross-repo architectural tensions detected at merge time (additive; absent when none). */
+  mergeTensions: z.array(MergeTensionReportSchema).optional(),
   updateHistory: z.array(UpdateHistoryEntrySchema).optional(),
   operatingConstraints: z.array(z.string()).optional(),
   transferableRules: z.array(z.object({ patternId: z.string(), rule: z.string() })).optional(),
@@ -194,14 +238,17 @@ export const DistillReportSchema = z.object({
 export type GroundingMode = z.infer<typeof GroundingModeSchema>;
 export type EvalGateResult = z.infer<typeof EvalGateResultSchema>;
 export type EvalGateReport = z.infer<typeof EvalGateReportSchema>;
+export type EvalRepairRecord = z.infer<typeof EvalRepairRecordSchema>;
 export type SignalBudgetsReport = z.infer<typeof SignalBudgetsReportSchema>;
 export type ClusterGapPass = z.infer<typeof ClusterGapPassSchema>;
 export type ClusterCoverage = z.infer<typeof ClusterCoverageSchema>;
 export type EvidenceCounts = z.infer<typeof EvidenceCountsSchema>;
 export type DrillDownReport = z.infer<typeof DrillDownReportSchema>;
+export type InvariantsDetected = z.infer<typeof InvariantsDetectedSchema>;
 export type StageCost = z.infer<typeof StageCostSchema>;
 export type DroppedPatternLog = z.infer<typeof DroppedPatternLogSchema>;
 export type SemanticGroundingNote = z.infer<typeof SemanticGroundingNoteSchema>;
 export type UpdateHistoryEntry = z.infer<typeof UpdateHistoryEntrySchema>;
 export type MergedSourceInfo = z.infer<typeof MergedSourceInfoSchema>;
+export type MergeTensionReport = z.infer<typeof MergeTensionReportSchema>;
 export type DistillReport = z.infer<typeof DistillReportSchema>;

@@ -7,12 +7,15 @@ import type { ReasoningEffort } from "../../core/config";
 import { callStructuredLlm } from "../../core/llm";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { formatCommitBlock } from "../02-signals/git-miner";
+import { renderInvariantsSection } from "../02-signals/invariants";
 import { dedupePatterns, normalizedTitleKey, partitionCoreFiles, type FileCluster } from "./cluster";
 import type { DiscoveredFile } from "../01-ingest";
 import { runDrillDown } from "./drilldown";
 import { groundCandidatePatterns } from "./grounder";
 import { edgeCaseTestEvidence, type EdgeCaseTestEvidence } from "../04-novelty/breakage-prover";
 import { verifyPatternsSemantically } from "./semantic-grounder";
+import { mineDocConflicts, type DocClaimStats } from "./doc-conflicts";
+import type { DocConflictFinding } from "../../schemas/doc-conflicts";
 
 export class GroundingFailureError extends Error {
   constructor(message: string) {
@@ -38,6 +41,13 @@ export interface MiningResult {
   /** IDs of source patterns a test-derived duplicate corroborated. */
   testCorroborations: string[];
   testMiningSkippedForBudget?: boolean;
+  /** Type/state invariants detected in Stage 2; present when the bundle carried them. */
+  invariantsDetected?: { count: number; kinds: string[] };
+  /** Verified doc-vs-code contradictions; present when the doc-conflict pass ran. */
+  docConflicts?: DocConflictFinding[];
+  /** Doc-claim accounting from the doc-conflict pass. */
+  docClaimStats?: DocClaimStats;
+  docConflictsSkippedForBudget?: boolean;
   /** Per-cluster coverage; present only when clustered mining ran. */
   clusters?: ClusterCoverage[];
   /** Drill-down fetch accounting; present only when drill-down ran. */
@@ -57,6 +67,8 @@ interface MineParams {
   skipSemanticGrounding?: boolean;
   /** Skip the test-evidence mining pass even when the bundle has tests. */
   skipTestMining?: boolean;
+  /** Skip the doc-vs-code conflict pass over architecture docs. */
+  skipDocConflicts?: boolean;
   /** Let the miner request bounded fetches from the repo skeleton first. */
   drillDown?: boolean;
   drillDownFiles?: readonly DiscoveredFile[];
@@ -107,6 +119,8 @@ function buildMinerUserPrompt(
       ? bundle.commits.map((c) => formatCommitBlock(c)).join("\n\n")
       : "_No high-signal git commits available._";
 
+  const invariantsSection = bundle.invariants ? renderInvariantsSection(bundle.invariants) : undefined;
+
   return renderTemplate(userTemplate, {
     repoName: bundle.profile.repoName,
     primaryLanguage: bundle.profile.primaryLanguage,
@@ -115,6 +129,7 @@ function buildMinerUserPrompt(
     groundingFeedback,
     gapContext,
     filesSection,
+    invariantsSection,
     drillDownSection,
     commitsSection,
   });
@@ -711,8 +726,15 @@ async function minePatternsInner(params: MineParams): Promise<MiningResult> {
  * a failed test pass is tolerated (its drops are recorded, the source
  * result stands).
  */
-export async function minePatterns(params: MineParams): Promise<MiningResult> {
-  const source = await mineSourcePatterns(params);
+async function minePatternsCore(params: MineParams): Promise<MiningResult> {
+  const sourceBase = await mineSourcePatterns(params);
+  const invariantsDetected = params.bundle.invariants
+    ? {
+        count: params.bundle.invariants.items.length,
+        kinds: [...new Set(params.bundle.invariants.items.map((i) => i.kind))].sort(),
+      }
+    : undefined;
+  const source = invariantsDetected ? { ...sourceBase, invariantsDetected } : sourceBase;
   const sourcePatterns = source.groundedPatterns.map((p) => ({
     ...p,
     evidenceClass: "source" as const,
@@ -785,4 +807,30 @@ export async function minePatterns(params: MineParams): Promise<MiningResult> {
       testCorroborations: [],
     };
   }
+}
+
+/**
+ * Stage 3 entry point: pattern mining, then the doc-vs-code conflict pass
+ * over the bundle's architecture docs (issue #207). Findings are verified
+ * facts recorded alongside the patterns; they never enter novelty gating.
+ * The doc pass runs last so patterns keep budget priority.
+ */
+export async function minePatterns(params: MineParams): Promise<MiningResult> {
+  const result = await minePatternsCore(params);
+  if (params.skipDocConflicts) return result;
+  const doc = await mineDocConflicts({
+    bundle: params.bundle,
+    analysisRoot: params.analysisRoot,
+    modelId: params.modelId,
+    reasoningEffort: params.reasoningEffort,
+    codexPath: params.codexPath,
+    budget: params.budget,
+    llmCall: params.llmCall,
+  });
+  return {
+    ...result,
+    docConflicts: doc.findings,
+    docClaimStats: doc.stats,
+    ...(doc.skippedForBudget ? { docConflictsSkippedForBudget: true } : {}),
+  };
 }

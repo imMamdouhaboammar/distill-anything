@@ -471,6 +471,17 @@ All shared flags (`--out`, `--name`, `--subpath`, `--model`, `--judge-model`, `-
 
 ---
 
+## GitHub Action
+
+The composite action is for trusted scheduled or manually dispatched maintenance
+workflows. Configure an authenticated Codex executable in the calling job, check
+out a trusted revision with read-only repository permissions, and use the action
+at a reviewed commit SHA. It compiles a fresh skill into an isolated artifact
+and uploads it for review. It does not push, publish a skill, open a PR, or
+accept arbitrary CLI flags. Do not cache authentication files.
+
+---
+
 ## Architecture
 
 ```text

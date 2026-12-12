@@ -88,6 +88,21 @@ export const MergeSynthesisOutputSchema = z.object({
     .optional(),
 });
 
+/** One architectural tension between two merged patterns, as detected by the merge_tensions stage. */
+export const MergeTensionSchema = z.object({
+  patternA: z.string().min(1),
+  patternB: z.string().min(1),
+  tension: z.string().min(1),
+  /** The governing axis that decides between the two patterns, when one exists. */
+  distinguishingConstraint: z.string().min(1).optional(),
+  /** Which side wins under the distinguishing constraint, in one clause. */
+  resolution: z.string().min(1).optional(),
+});
+
+export const MergeTensionsOutputSchema = z.object({
+  tensions: z.array(MergeTensionSchema),
+});
+
 export type LoadedCitation = z.infer<typeof LoadedCitationSchema>;
 export type LoadedSkillPattern = z.infer<typeof LoadedSkillPatternSchema>;
 export type LoadedSkill = z.infer<typeof LoadedSkillSchema>;
@@ -95,3 +110,5 @@ export type SnippetRef = z.infer<typeof SnippetRefSchema>;
 export type ConflictBranch = z.infer<typeof ConflictBranchSchema>;
 export type MergedPatternPlan = z.infer<typeof MergedPatternPlanSchema>;
 export type MergeSynthesisOutput = z.infer<typeof MergeSynthesisOutputSchema>;
+export type MergeTension = z.infer<typeof MergeTensionSchema>;
+export type MergeTensionsOutput = z.infer<typeof MergeTensionsOutputSchema>;
