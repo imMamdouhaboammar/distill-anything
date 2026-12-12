@@ -1,11 +1,12 @@
 import { z } from "zod";
 import { PatternEvolutionEntrySchema, PatternEvolutionSchema, type PatternEvolutionEntry } from "./git-evolution";
 import { BreakageCaseSchema } from "./breakage-proof";
+import { DocConflictFindingSchema } from "./doc-conflicts";
 import { EscalationDetailSchema, NoveltyDetailSchema, NoveltyJudgeOutputSchema, StructuralPrefilterSchema, type VerifiedPattern } from "./novelty";
 import { RepoProfileSchema } from "./repo-profile";
 
 export const StageCostSchema = z.object({
-  stage: z.enum(["miner", "miner_drilldown", "semantic_grounder", "novelty_baseline", "novelty_adversary", "novelty_judge", "novelty_hint", "breakage_prover", "injection_scan", "merge_synthesizer", "incremental_updater"]),
+  stage: z.enum(["miner", "miner_drilldown", "semantic_grounder", "doc_claims", "doc_conflict", "novelty_baseline", "novelty_adversary", "novelty_judge", "novelty_hint", "breakage_prover", "injection_scan", "merge_synthesizer", "incremental_updater"]),
   model: z.string(),
   inputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
@@ -176,6 +177,13 @@ export const DistillReportSchema = z.object({
   patternsDropped: z.array(DroppedPatternLogSchema),
   /** Cited-file git evolution evidence per kept pattern, when history was available. */
   patternEvolution: z.array(PatternEvolutionEntrySchema).optional(),
+  /** Verified doc-vs-code contradictions (issue #207); code wins, docs flagged stale. */
+  docConflicts: z.array(DocConflictFindingSchema).optional(),
+  /** Doc claims whose quotes verified on disk and were checked against code. */
+  docClaimsChecked: z.number().int().nonnegative().optional(),
+  /** Checked doc claims the code evidence could not settle. */
+  docClaimsUnverifiable: z.number().int().nonnegative().optional(),
+  docConflictsSkippedForBudget: z.literal(true).optional(),
   evalGate: EvalGateReportSchema.optional(),
   clusters: z.array(ClusterCoverageSchema).optional(),
   evidenceCounts: EvidenceCountsSchema.optional(),

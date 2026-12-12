@@ -817,6 +817,16 @@ function writeDistillReport(params: {
   if (keptNoveltyAudits.length > 0) report.keptNoveltyAudits = keptNoveltyAudits;
   const patternEvolution = collectPatternEvolutionEntries(params.keptPatterns ?? []);
   if (patternEvolution.length > 0) report.patternEvolution = patternEvolution;
+  if (params.mined.docConflicts && params.mined.docConflicts.length > 0) {
+    report.docConflicts = params.mined.docConflicts;
+  }
+  if (params.mined.docClaimStats) {
+    report.docClaimsChecked = params.mined.docClaimStats.claimsChecked;
+    report.docClaimsUnverifiable = params.mined.docClaimStats.unverifiable;
+  }
+  if (params.mined.docConflictsSkippedForBudget) {
+    report.docConflictsSkippedForBudget = true;
+  }
   writeFileSync(join(params.outSkillDir, "distill-report.json"), JSON.stringify(report, null, 2));
   return report;
 }
@@ -886,6 +896,7 @@ async function runRepoOrFindingsMining(
       drillDownFiles: ingest.files,
       skipSemanticGrounding: options.noSemanticGrounding,
       skipTestMining: !options.testMining,
+      skipDocConflicts: options.noDocConflicts,
     });
     return {
       ingest,
@@ -951,6 +962,7 @@ function renderSkillFiles(params: {
     profile: params.profile,
     operatingConstraints: params.mined.operatingConstraints,
     patterns: params.kept,
+    docConflicts: params.mined.docConflicts,
     unverified: params.options.skipNovelty,
     groundingMode: params.groundingMode,
     semanticGroundingSkipped: params.mined.semanticGroundingSkipped,

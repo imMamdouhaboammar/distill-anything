@@ -70,6 +70,7 @@ export const CliRepoOptionsSchema = z
     deep: z.boolean().default(false),
     clustered: z.boolean().default(false),
     testMining: z.boolean().default(true),
+    noDocConflicts: z.boolean().default(false),
     drillDown: z.boolean().default(false),
     maxCommits: z.coerce.number().int().nonnegative().max(50).default(25),
     dryRun: z.boolean().default(false),
@@ -452,6 +453,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--eval-gate [mode]", "Run the A/B eval gate over kept patterns: report (default when bare) records model-graded results on whole-skill tasks; strict drops failures and retests survivors")
     .option("--no-semantic-grounding", "Skip semantic verification of patterns against their cited code")
     .option("--no-breakage-proof", "Skip the counterfactual breakage proof for novelty-passing patterns")
+    .option("--no-doc-conflicts", "Skip mining doc-vs-code conflicts from architecture docs")
     .option("--dry-run", "Run Stages 1 & 2 only; print SignalBundle stats and estimated USD cost", false)
     .option("--update", "Incrementally update an existing skill directory from git delta since lastCommitSha", false)
     .option("--no-git", "Skip git history mining for repositories without commit logs")
@@ -495,6 +497,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
         thoroughNovelty: Boolean(opts.thoroughNovelty),
         noSemanticGrounding: opts.semanticGrounding === false,
         noBreakageProof: opts.breakageProof === false,
+        noDocConflicts: opts.docConflicts === false,
         dryRun: Boolean(opts.dryRun),
         update: Boolean(opts.update),
         noGit: opts.git === false,

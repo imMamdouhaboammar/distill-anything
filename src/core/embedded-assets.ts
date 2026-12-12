@@ -24,6 +24,8 @@ import noveltyHint from "../../prompts/novelty-hint.md" with { type: "text" };
 import noveltyHintJudge from "../../prompts/novelty-hint-judge.md" with { type: "text" };
 import semanticGrounderSystem from "../../prompts/semantic-grounder-system.md" with { type: "text" };
 import semanticGrounderUser from "../../prompts/semantic-grounder-user.md" with { type: "text" };
+import docClaims from "../../prompts/doc-claims.md" with { type: "text" };
+import docConflict from "../../prompts/doc-conflict.md" with { type: "text" };
 
 import cppGrammar from "../../grammars/tree-sitter-cpp.wasm" with { type: "file" };
 import goGrammar from "../../grammars/tree-sitter-go.wasm" with { type: "file" };
@@ -53,6 +55,8 @@ export const EMBEDDED_PROMPTS: Record<string, string> = {
   "novelty-hint-judge.md": noveltyHintJudge,
   "semantic-grounder-system.md": semanticGrounderSystem,
   "semantic-grounder-user.md": semanticGrounderUser,
+  "doc-claims.md": docClaims,
+  "doc-conflict.md": docConflict,
 };
 
 /** Grammar file paths keyed by file name in `grammars/` (a `$bunfs` path

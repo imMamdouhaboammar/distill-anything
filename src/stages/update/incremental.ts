@@ -566,6 +566,7 @@ export async function applyIncrementalDecisions(params: {
     profile: updatedProfile,
     operatingConstraints: prior.operatingConstraints,
     patterns: finalPatterns.map((f) => f.vp),
+    docConflicts: params.report.docConflicts,
     unverified: noveltyGateSkipped,
     groundingMode: params.report.groundingMode ?? "verified_disk",
     semanticGroundingSkipped: true,
