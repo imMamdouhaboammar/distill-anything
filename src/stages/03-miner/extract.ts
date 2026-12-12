@@ -1,12 +1,13 @@
 import type { SignalBundle } from "../../schemas/signal-bundle";
 import { PatternMiningOutputSchema, type CandidatePattern } from "../../schemas/pattern";
-import type { DroppedPatternLog } from "../../schemas/report";
+import type { DroppedPatternLog, SemanticGroundingNote } from "../../schemas/report";
 import type { BudgetLedger } from "../../core/budget";
 import type { ReasoningEffort } from "../../core/config";
 import { callStructuredLlm } from "../../core/llm";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { formatCommitBlock } from "../02-signals/git-miner";
 import { groundCandidatePatterns } from "./grounder";
+import { verifyPatternsSemantically } from "./semantic-grounder";
 
 export class GroundingFailureError extends Error {
   constructor(message: string) {
@@ -22,6 +23,9 @@ export interface MiningResult {
   totalCandidatesExtracted: number;
   groundingFailures: number;
   droppedByGrounder: DroppedPatternLog[];
+  droppedBySemanticGrounder: DroppedPatternLog[];
+  semanticGroundingNotes: SemanticGroundingNote[];
+  semanticGroundingSkipped: boolean;
 }
 
 function buildMinerUserPrompt(bundle: SignalBundle, groundingFeedback?: string): string {
@@ -59,6 +63,7 @@ export async function minePatterns(params: {
   codexPath?: string | undefined;
   budget: BudgetLedger;
   llmCall?: typeof callStructuredLlm;
+  skipSemanticGrounding?: boolean;
 }): Promise<MiningResult> {
   const systemPrompt = loadPromptTemplate("miner-system.md");
   const invokeLlm = params.llmCall ?? callStructuredLlm;
@@ -92,13 +97,28 @@ export async function minePatterns(params: {
     allDropped.push(...grounded.dropped);
 
     if (grounded.failureRate <= 0.5 && grounded.groundedPatterns.length > 0) {
+      const semanticSkipped = params.skipSemanticGrounding ?? false;
+      const semantic = semanticSkipped
+        ? { kept: grounded.groundedPatterns, dropped: [], notes: [] }
+        : await verifyPatternsSemantically({
+            patterns: grounded.groundedPatterns,
+            analysisRoot: params.analysisRoot,
+            modelId: params.modelId,
+            reasoningEffort: params.reasoningEffort,
+            codexPath: params.codexPath,
+            budget: params.budget,
+            llmCall: params.llmCall,
+          });
       return {
         repoDomainSummary: object.repoDomainSummary,
         operatingConstraints: object.operatingConstraints,
-        groundedPatterns: grounded.groundedPatterns,
+        groundedPatterns: semantic.kept,
         totalCandidatesExtracted: totalExtracted,
         groundingFailures: totalGroundingFailures,
         droppedByGrounder: allDropped,
+        droppedBySemanticGrounder: semantic.dropped,
+        semanticGroundingNotes: semantic.notes,
+        semanticGroundingSkipped: semanticSkipped,
       };
     }
 

@@ -8,6 +8,7 @@ import { PatternMiningOutputSchema } from "../../schemas/pattern";
 import type { DroppedPatternLog } from "../../schemas/report";
 import { GroundingFailureError, type MiningResult } from "./extract";
 import { groundCandidatePatterns } from "./grounder";
+import { verifyPatternsSemantically } from "./semantic-grounder";
 
 const MAX_FINDINGS_TOKENS = 40_000;
 
@@ -22,6 +23,7 @@ export interface FromFindingsParams {
   codexPath?: string | undefined;
   budget: BudgetLedger;
   llmCall?: typeof callStructuredLlm;
+  skipSemanticGrounding?: boolean;
 }
 
 /**
@@ -81,6 +83,10 @@ export async function extractPatternsFromFindings(params: FromFindingsParams): P
         totalCandidatesExtracted: totalExtracted,
         groundingFailures: 0,
         droppedByGrounder: [],
+        // No disk grounding means no cited code to verify against.
+        droppedBySemanticGrounder: [],
+        semanticGroundingNotes: [],
+        semanticGroundingSkipped: true,
       };
     }
 
@@ -92,13 +98,28 @@ export async function extractPatternsFromFindings(params: FromFindingsParams): P
     allDropped.push(...grounded.dropped);
 
     if (grounded.failureRate <= 0.5 && grounded.groundedPatterns.length > 0) {
+      const semanticSkipped = params.skipSemanticGrounding ?? false;
+      const semantic = semanticSkipped
+        ? { kept: grounded.groundedPatterns, dropped: [], notes: [] }
+        : await verifyPatternsSemantically({
+            patterns: grounded.groundedPatterns,
+            analysisRoot: params.analysisRoot,
+            modelId: params.modelId,
+            reasoningEffort: params.reasoningEffort,
+            codexPath: params.codexPath,
+            budget: params.budget,
+            llmCall: params.llmCall,
+          });
       return {
         repoDomainSummary: object.repoDomainSummary,
         operatingConstraints: object.operatingConstraints,
-        groundedPatterns: grounded.groundedPatterns,
+        groundedPatterns: semantic.kept,
         totalCandidatesExtracted: totalExtracted,
         groundingFailures: totalGroundingFailures,
         droppedByGrounder: allDropped,
+        droppedBySemanticGrounder: semantic.dropped,
+        semanticGroundingNotes: semantic.notes,
+        semanticGroundingSkipped: semanticSkipped,
       };
     }
 

@@ -643,7 +643,7 @@ async function runNoveltyFilter(params: {
       blindBaselineSummary: "Skipped via --skip-novelty",
       audit: skippedNoveltyAudit(),
     }));
-    return { kept, dropped: [...params.mined.droppedByGrounder] };
+    return { kept, dropped: [...params.mined.droppedByGrounder, ...params.mined.droppedBySemanticGrounder] };
   }
 
   params.reporter.info(
@@ -661,7 +661,7 @@ async function runNoveltyFilter(params: {
   });
   return {
     kept: novelty.kept,
-    dropped: [...params.mined.droppedByGrounder, ...novelty.dropped],
+    dropped: [...params.mined.droppedByGrounder, ...params.mined.droppedBySemanticGrounder, ...novelty.dropped],
   };
 }
 
@@ -689,6 +689,10 @@ function writeDistillReport(params: {
     groundingMode: params.groundingMode,
     minNovelty: params.minNovelty,
     noveltyGateSkipped: params.noveltyGateSkipped ?? false,
+    semanticGroundingSkipped: params.mined.semanticGroundingSkipped,
+    ...(params.mined.semanticGroundingNotes.length > 0
+      ? { semanticGroundingNotes: params.mined.semanticGroundingNotes }
+      : {}),
     totalCandidatesExtracted: params.mined.totalCandidatesExtracted,
     groundingFailures: params.mined.groundingFailures,
     patternsKept: params.patternsKept,
@@ -765,6 +769,7 @@ async function runRepoOrFindingsMining(
       reasoningEffort: exec.effectiveReasoning,
       codexPath: exec.codexPath,
       budget,
+      skipSemanticGrounding: options.noSemanticGrounding,
     });
     return { ingest, profile: bundle.profile, mined, groundingMode: "verified_disk" };
   }
@@ -798,6 +803,7 @@ async function runRepoOrFindingsMining(
     reasoningEffort: exec.effectiveReasoning,
     codexPath: exec.codexPath,
     budget,
+    skipSemanticGrounding: options.noSemanticGrounding,
   });
   return { ingest, profile, mined, groundingMode };
 }

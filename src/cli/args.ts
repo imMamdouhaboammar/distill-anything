@@ -27,6 +27,7 @@ const SharedOptionsShape = {
   maxBudget: z.coerce.number().positive().default(10.0),
   gitDepth: z.coerce.number().int().positive().max(2000).default(150),
   skipNovelty: z.boolean().default(false),
+  noSemanticGrounding: z.boolean().default(false),
   noGit: z.boolean().default(false),
   publish: z.boolean().optional(),
   publishRepo: z.string().min(1).optional(),
@@ -309,6 +310,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--git-depth <n>", "Shallow clone depth for remote repositories", "150")
     .option("--min-novelty <1-5>", "Minimum novelty score (1-5) required to keep a pattern (default: 3)")
     .option("--skip-novelty", "Bypass Stage 4 (marks output unverified)", false)
+    .option("--no-semantic-grounding", "Skip semantic verification of patterns against their cited code")
     .option("--no-git", "Skip git metadata resolution")
     .option("--publish", "Publish compiled skill to the configured awesome repo (default: enabled)")
     .option("--no-publish", "Skip publishing the compiled skill")
@@ -342,6 +344,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
         gitDepth: opts.gitDepth,
         minNovelty: opts.minNovelty,
         skipNovelty: Boolean(opts.skipNovelty),
+        noSemanticGrounding: opts.semanticGrounding === false,
         noGit: opts.git === false,
         json: Boolean(opts.json),
       };
@@ -368,6 +371,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--git-depth <n>", "Shallow clone depth for remote repositories", "150")
     .option("--min-novelty <1-5>", "Minimum novelty score (1-5) required to keep a pattern (default: 3)")
     .option("--skip-novelty", "Bypass Stage 4 (marks output unverified)", false)
+    .option("--no-semantic-grounding", "Skip semantic verification of patterns against their cited code")
     .option("--dry-run", "Run Stages 1 & 2 only; print SignalBundle stats and estimated USD cost", false)
     .option("--update", "Incrementally update an existing skill directory from git delta since lastCommitSha", false)
     .option("--no-git", "Skip git history mining for repositories without commit logs")
@@ -400,6 +404,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
         gitDepth: opts.gitDepth,
         minNovelty: opts.minNovelty,
         skipNovelty: Boolean(opts.skipNovelty),
+        noSemanticGrounding: opts.semanticGrounding === false,
         dryRun: Boolean(opts.dryRun),
         update: Boolean(opts.update),
         noGit: opts.git === false,

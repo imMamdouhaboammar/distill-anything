@@ -152,13 +152,19 @@ beforeAll(() => {
       "#!/bin/sh",
       'if [ "$1" = "--version" ]; then echo "codex-cli 0.166.0"; exit 0; fi',
       'out=""',
+      'schema=""',
       'prev=""',
       'for a in "$@"; do',
       '  if [ "$prev" = "-o" ]; then out="$a"; fi',
+      '  if [ "$prev" = "--output-schema" ]; then schema="$a"; fi',
       '  prev="$a"',
       "done",
       "cat > /dev/null",
-      'cp "$(dirname "$0")/response.json" "$out"',
+      'if [ -n "$schema" ] && grep -q "does_not_implement" "$schema"; then',
+      '  printf \'%s\' \'{"verdict":"implements","justification":"The cited cache code implements the claimed bounded-cache mechanism."}\' > "$out"',
+      "else",
+      '  cp "$(dirname "$0")/response.json" "$out"',
+      "fi",
       "echo '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":120,\"output_tokens\":60}}'",
       "exit 0",
       "",
@@ -224,8 +230,10 @@ describe("standalone distribution assets (issue #60)", () => {
       expect(existsSync(join(outDir, "fixture-skill", "SKILL.md"))).toBe(true);
       const saved = JSON.parse(
         readFileSync(join(outDir, "fixture-skill", "distill-report.json"), "utf8"),
-      ) as { patternsKept: number };
+      ) as { patternsKept: number; semanticGroundingSkipped?: boolean };
       expect(saved.patternsKept).toBe(1);
+      // The semantic grounding pass ran from embedded prompts inside the binary.
+      expect(saved.semanticGroundingSkipped).toBe(false);
     },
     180_000,
   );

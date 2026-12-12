@@ -2,7 +2,7 @@ import { z } from "zod";
 import { RepoProfileSchema } from "./repo-profile";
 
 export const StageCostSchema = z.object({
-  stage: z.enum(["miner", "novelty_baseline", "novelty_judge", "merge_synthesizer", "incremental_updater"]),
+  stage: z.enum(["miner", "semantic_grounder", "novelty_baseline", "novelty_judge", "merge_synthesizer", "incremental_updater"]),
   model: z.string(),
   inputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
@@ -14,7 +14,7 @@ export const StageCostSchema = z.object({
 export const DroppedPatternLogSchema = z.object({
   patternId: z.string(),
   title: z.string(),
-  stage: z.enum(["grounder", "novelty_gate", "merge_overflow"]),
+  stage: z.enum(["grounder", "semantic_grounding", "novelty_gate", "merge_overflow"]),
   reason: z.string(),
   noveltyScore: z.number().int().min(1).max(5).optional(),
 });
@@ -24,6 +24,13 @@ export const PartialOverlapPatternLogSchema = z.object({
   title: z.string(),
   noveltyScore: z.number().int().min(1).max(5),
   note: z.string(),
+});
+
+/** Caveat recorded when semantic grounding finds a kept pattern only partially implemented by its citations. */
+export const SemanticGroundingNoteSchema = z.object({
+  patternId: z.string(),
+  title: z.string(),
+  justification: z.string(),
 });
 
 export const GroundingModeSchema = z.enum(["verified_disk", "ungrounded_notes"]);
@@ -58,6 +65,8 @@ export const DistillReportSchema = z.object({
   groundingMode: GroundingModeSchema.optional(),
   minNovelty: z.number().int().min(1).max(5).optional(),
   noveltyGateSkipped: z.boolean().optional(),
+  semanticGroundingSkipped: z.boolean().optional(),
+  semanticGroundingNotes: z.array(SemanticGroundingNoteSchema).optional(),
   totalCandidatesExtracted: z.number().int().nonnegative(),
   groundingFailures: z.number().int().nonnegative(),
   patternsKept: z.number().int().nonnegative(),
@@ -75,6 +84,7 @@ export const DistillReportSchema = z.object({
 export type GroundingMode = z.infer<typeof GroundingModeSchema>;
 export type StageCost = z.infer<typeof StageCostSchema>;
 export type DroppedPatternLog = z.infer<typeof DroppedPatternLogSchema>;
+export type SemanticGroundingNote = z.infer<typeof SemanticGroundingNoteSchema>;
 export type UpdateHistoryEntry = z.infer<typeof UpdateHistoryEntrySchema>;
 export type MergedSourceInfo = z.infer<typeof MergedSourceInfoSchema>;
 export type DistillReport = z.infer<typeof DistillReportSchema>;

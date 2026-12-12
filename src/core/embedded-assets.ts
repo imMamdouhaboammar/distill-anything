@@ -13,6 +13,8 @@ import minerSystem from "../../prompts/miner-system.md" with { type: "text" };
 import minerUser from "../../prompts/miner-user.md" with { type: "text" };
 import noveltyBaseline from "../../prompts/novelty-baseline.md" with { type: "text" };
 import noveltyJudge from "../../prompts/novelty-judge.md" with { type: "text" };
+import semanticGrounderSystem from "../../prompts/semantic-grounder-system.md" with { type: "text" };
+import semanticGrounderUser from "../../prompts/semantic-grounder-user.md" with { type: "text" };
 
 import cppGrammar from "../../grammars/tree-sitter-cpp.wasm" with { type: "file" };
 import goGrammar from "../../grammars/tree-sitter-go.wasm" with { type: "file" };
@@ -31,6 +33,8 @@ export const EMBEDDED_PROMPTS: Record<string, string> = {
   "miner-user.md": minerUser,
   "novelty-baseline.md": noveltyBaseline,
   "novelty-judge.md": noveltyJudge,
+  "semantic-grounder-system.md": semanticGrounderSystem,
+  "semantic-grounder-user.md": semanticGrounderUser,
 };
 
 /** Grammar file paths keyed by file name in `grammars/` (a `$bunfs` path
