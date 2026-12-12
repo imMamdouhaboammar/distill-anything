@@ -61,7 +61,7 @@ function loadSkillContext(skillDir: string): string {
   return `${skillMd}\n\n${patternFiles}`;
 }
 
-interface EvalLlm {
+export interface EvalLlm {
   text: typeof callTextLlm;
   judge: (params: Parameters<typeof callStructuredLlm<typeof EvalJudgeSchema>>[0]) =>
     ReturnType<typeof callStructuredLlm<typeof EvalJudgeSchema>>;
@@ -76,8 +76,10 @@ export async function runEvalSuite(params: {
   targetModelId: string;
   judgeModelId: string;
   maxBudgetUsd: number;
+  /** Shared ledger for pipeline runs; when provided, eval costs record into it and maxBudgetUsd is ignored. */
+  budget?: BudgetLedger;
 }, llm: EvalLlm = defaultEvalLlm): Promise<EvalResult> {
-  const budget = new BudgetLedger(params.maxBudgetUsd);
+  const budget = params.budget ?? new BudgetLedger(params.maxBudgetUsd);
   const skillContext = loadSkillContext(params.skillDir);
 
   const details: EvalResult["details"] = [];

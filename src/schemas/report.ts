@@ -14,9 +14,22 @@ export const StageCostSchema = z.object({
 export const DroppedPatternLogSchema = z.object({
   patternId: z.string(),
   title: z.string(),
-  stage: z.enum(["grounder", "novelty_gate", "merge_overflow"]),
+  stage: z.enum(["grounder", "novelty_gate", "merge_overflow", "eval_gate"]),
   reason: z.string(),
   noveltyScore: z.number().int().min(1).max(5).optional(),
+});
+
+export const EvalGateResultSchema = z.object({
+  patternId: z.string(),
+  treatmentScore: z.number().int().min(1).max(5),
+  controlScore: z.number().int().min(1).max(5),
+  verdict: z.enum(["win", "tie", "lose"]),
+});
+
+/** Per-pattern A/B eval evidence recorded when the eval gate ran (--eval-gate). */
+export const EvalGateReportSchema = z.object({
+  mode: z.enum(["report", "strict"]),
+  results: z.array(EvalGateResultSchema),
 });
 
 export const PartialOverlapPatternLogSchema = z.object({
@@ -62,6 +75,7 @@ export const DistillReportSchema = z.object({
   groundingFailures: z.number().int().nonnegative(),
   patternsKept: z.number().int().nonnegative(),
   patternsDropped: z.array(DroppedPatternLogSchema),
+  evalGate: EvalGateReportSchema.optional(),
   partialOverlapPatterns: z.array(PartialOverlapPatternLogSchema).optional(),
   mergedFrom: z.array(MergedSourceInfoSchema).optional(),
   updateHistory: z.array(UpdateHistoryEntrySchema).optional(),
@@ -73,6 +87,8 @@ export const DistillReportSchema = z.object({
 });
 
 export type GroundingMode = z.infer<typeof GroundingModeSchema>;
+export type EvalGateResult = z.infer<typeof EvalGateResultSchema>;
+export type EvalGateReport = z.infer<typeof EvalGateReportSchema>;
 export type StageCost = z.infer<typeof StageCostSchema>;
 export type DroppedPatternLog = z.infer<typeof DroppedPatternLogSchema>;
 export type UpdateHistoryEntry = z.infer<typeof UpdateHistoryEntrySchema>;

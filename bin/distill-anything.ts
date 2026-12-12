@@ -1,5 +1,6 @@
 #!/usr/bin/env bun
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { CommanderError } from "commander";
@@ -29,9 +30,10 @@ import {
 } from "../src/stages/publish/publisher";
 import { DiscussError, openSkillDiscussion } from "../src/stages/publish/discuss";
 import { runIncrementalUpdate } from "../src/stages/update/incremental";
+import { partitionByEvalGate, runEvalGateIfEnabled, type EvalGateOutcome } from "../src/eval/gate";
 import { skippedNoveltyAudit, type VerifiedPattern } from "../src/schemas/novelty";
 import type { RepoProfile } from "../src/schemas/repo-profile";
-import type { DistillReport, DroppedPatternLog, GroundingMode } from "../src/schemas/report";
+import type { DistillReport, DroppedPatternLog, EvalGateReport, GroundingMode } from "../src/schemas/report";
 
 function buildUngroundedProfile(findingsFile: string, nameOverride?: string): RepoProfile {
   const base = basename(findingsFile, extname(findingsFile));
@@ -392,13 +394,15 @@ async function resolveExecutionConfig(
   }
 
   let savedConfig = tryLoadConfig(reporter);
+  // The judge model is also the eval gate's judge, so it must resolve and
+  // validate whenever the gate is enabled, even with --skip-novelty.
+  const usesJudgeModel =
+    options.mode !== "merge" && (!options.skipNovelty || options.evalGate !== "off");
   const needsCodex =
     (options.mode !== "merge" && options.reconfigure) ||
     !options.modelExplicit ||
     options.model.startsWith("codex:") ||
-    (options.mode !== "merge" &&
-      !options.skipNovelty &&
-      (!options.judgeModelExplicit || options.judgeModel.startsWith("codex:")));
+    (usesJudgeModel && (!options.judgeModelExplicit || options.judgeModel.startsWith("codex:")));
 
   if (needsCodex) {
     let discovery: CodexDiscoveryResult;
@@ -448,7 +452,7 @@ async function resolveExecutionConfig(
 
   try {
     const modelsToCheck =
-      options.mode === "merge" || options.skipNovelty
+      options.mode === "merge" || !usesJudgeModel
         ? [exec.effectiveModel]
         : [exec.effectiveModel, exec.effectiveJudgeModel];
     validateApiKeys(modelsToCheck);
@@ -679,6 +683,7 @@ function writeDistillReport(params: {
   partialOverlapPatterns?: DistillReport["partialOverlapPatterns"];
   keptPatterns?: VerifiedPattern[];
   noveltyGateSkipped?: boolean;
+  evalGate?: EvalGateReport | undefined;
 }): DistillReport {
   const report: DistillReport = {
     version: "1.0",
@@ -704,6 +709,9 @@ function writeDistillReport(params: {
   };
   if (params.partialOverlapPatterns && params.partialOverlapPatterns.length > 0) {
     report.partialOverlapPatterns = params.partialOverlapPatterns;
+  }
+  if (params.evalGate) {
+    report.evalGate = params.evalGate;
   }
   writeFileSync(join(params.outSkillDir, "distill-report.json"), JSON.stringify(report, null, 2));
   return report;
@@ -802,17 +810,18 @@ async function runRepoOrFindingsMining(
   return { ingest, profile, mined, groundingMode };
 }
 
-function compileAndWriteSkill(params: {
-  outSkillDir: string;
-  providerName: string;
+function renderSkillFiles(params: {
   profile: RepoProfile;
   groundingMode: GroundingMode;
   options: Extract<CliOptions, { mode: "repo" | "from-findings" }>;
   mined: MiningResult;
   kept: VerifiedPattern[];
-  dropped: DroppedPatternLog[];
-  budget: BudgetLedger;
-}): DistillReport {
+}): {
+  files: Array<{ filename: string; markdown: string }>;
+  skillMd: string;
+  skillIndexTokens: number;
+  partialOverlapPatterns: DistillReport["partialOverlapPatterns"];
+} {
   const files = params.kept.map((vp, idx) => ({
     filename: `${String(idx + 1).padStart(2, "0")}-${vp.pattern.id}.md`,
     markdown: renderPatternFile(vp, params.profile.primaryLanguage).markdown,
@@ -835,6 +844,23 @@ function compileAndWriteSkill(params: {
       note: "Partial Baseline Overlap (3/5) — retained under min-novelty=3; verify value against your target model",
     }));
 
+  return { files, skillMd, skillIndexTokens, partialOverlapPatterns };
+}
+
+function compileAndWriteSkill(params: {
+  outSkillDir: string;
+  providerName: string;
+  profile: RepoProfile;
+  groundingMode: GroundingMode;
+  options: Extract<CliOptions, { mode: "repo" | "from-findings" }>;
+  mined: MiningResult;
+  kept: VerifiedPattern[];
+  dropped: DroppedPatternLog[];
+  budget: BudgetLedger;
+  evalGate?: EvalGateReport | undefined;
+}): DistillReport {
+  const { files, skillMd, skillIndexTokens, partialOverlapPatterns } = renderSkillFiles(params);
+
   return writeCompiledArtifact({
     skillDir: params.outSkillDir,
     files,
@@ -854,9 +880,51 @@ function compileAndWriteSkill(params: {
         partialOverlapPatterns,
         keptPatterns: params.kept,
         noveltyGateSkipped: params.kept.some((vp) => vp.audit.status === "skipped"),
+        evalGate: params.evalGate,
       });
     },
   });
+}
+
+/**
+ * Stages the candidate skill in a temp directory so the eval runner can load
+ * it from disk, then runs the gate. The real output directory is only written
+ * after gating, so a strict all-lose outcome leaves any existing skill
+ * untouched and flows into the zero-patterns path.
+ */
+async function runStagedEvalGate(params: {
+  profile: RepoProfile;
+  groundingMode: GroundingMode;
+  options: Extract<CliOptions, { mode: "repo" | "from-findings" }>;
+  mined: MiningResult;
+  kept: VerifiedPattern[];
+  exec: ExecutionConfig;
+  budget: BudgetLedger;
+  reporter: Reporter;
+}): Promise<EvalGateOutcome | undefined> {
+  const { files, skillMd } = renderSkillFiles(params);
+  const stagingDir = mkdtempSync(join(tmpdir(), "distill-eval-gate-"));
+  try {
+    const patternsDir = join(stagingDir, "references/patterns");
+    mkdirSync(patternsDir, { recursive: true });
+    for (const file of files) writeFileSync(join(patternsDir, file.filename), file.markdown);
+    writeFileSync(join(stagingDir, "SKILL.md"), skillMd);
+    params.reporter.info(
+      `Running A/B eval gate (${params.options.evalGate}) across ${params.kept.length} patterns...`,
+    );
+    return await runEvalGateIfEnabled({
+      mode: params.options.evalGate,
+      skillDir: stagingDir,
+      skillName: params.profile.skillSlug,
+      kept: params.kept,
+      primaryLanguage: params.profile.primaryLanguage,
+      targetModelId: params.exec.effectiveModel,
+      judgeModelId: params.exec.effectiveJudgeModel,
+      budget: params.budget,
+    });
+  } finally {
+    rmSync(stagingDir, { recursive: true, force: true });
+  }
 }
 
 async function handleDistillMode(
@@ -884,11 +952,41 @@ async function handleDistillMode(
       reporter,
     });
 
+    // Eval gate runs before the final compile: the candidate skill is staged
+    // in a temp dir for the runner, and strict-mode losers never reach the
+    // output directory.
+    let finalKept = kept;
+    let finalDropped = dropped;
+    let evalGateReport: EvalGateReport | undefined;
+    if (kept.length > 0 && options.evalGate !== "off") {
+      const outcome = await runStagedEvalGate({
+        profile: stage.profile,
+        groundingMode: stage.groundingMode,
+        options,
+        mined: stage.mined,
+        kept,
+        exec,
+        budget,
+        reporter,
+      });
+      evalGateReport = outcome?.report;
+      if (outcome && options.evalGate === "strict") {
+        const partitioned = partitionByEvalGate(kept, outcome);
+        finalKept = partitioned.survivors;
+        finalDropped = [...dropped, ...partitioned.dropped];
+        if (partitioned.dropped.length > 0) {
+          reporter.warn(
+            `Eval gate (strict) dropped ${partitioned.dropped.length} pattern(s) whose treatment lost to control: ${partitioned.dropped.map((d) => d.patternId).join(", ")}`,
+          );
+        }
+      }
+    }
+
     const outSkillDir = resolve(options.out, stage.profile.skillSlug);
     mkdirSync(outSkillDir, { recursive: true });
     const providerName = parseModelId(exec.effectiveModel).provider;
 
-    if (kept.length === 0) {
+    if (finalKept.length === 0) {
       if (existsSync(join(outSkillDir, "SKILL.md"))) {
         reporter.error("Zero patterns survived the Novelty Gate. Existing skill left unchanged.");
         return 4;
@@ -902,9 +1000,10 @@ async function handleDistillMode(
         mined: stage.mined,
         patternsKept: 0,
         noveltyGateSkipped: options.skipNovelty,
-        dropped,
+        dropped: finalDropped,
         budget,
         skillIndexTokens: 0,
+        evalGate: evalGateReport,
       });
       reporter.error("Zero patterns survived the Novelty Gate. Wrote distill-report.json.");
       return 4;
@@ -917,9 +1016,10 @@ async function handleDistillMode(
       groundingMode: stage.groundingMode,
       options,
       mined: stage.mined,
-      kept,
-      dropped,
+      kept: finalKept,
+      dropped: finalDropped,
       budget,
+      evalGate: evalGateReport,
     });
 
     reporter.printReport(report);
