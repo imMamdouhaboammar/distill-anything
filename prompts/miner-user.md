@@ -25,6 +25,11 @@ The first pass produced no grounded patterns for this cluster. Focus only on mec
 {{invariantsSection}}
 {{/if}}
 
+{{#if corridorsSection}}
+## Execution Corridors (ordered entrypoint-to-leaf call traces; cite the files above, not these traces)
+{{corridorsSection}}
+{{/if}}
+
 {{#if drillDownSection}}
 ## Drill-Down Fetches (requested from the repo skeleton; true line numbers)
 {{drillDownSection}}

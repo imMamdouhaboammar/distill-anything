@@ -2,9 +2,19 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, normalize, resolve } from "node:path";
 import Parser, { type SyntaxNode } from "web-tree-sitter";
 import type { DiscoveredFile } from "../01-ingest";
-import type { SignalFile } from "../../schemas/signal-bundle";
+import type { ExecutionCorridor, SignalFile } from "../../schemas/signal-bundle";
 import { countTokens, formatNumberedLines, truncateToTokens } from "../../core/tokens";
 import { EMBEDDED_GRAMMARS } from "../../core/embedded-assets";
+import {
+  buildCallGraph,
+  createCalleeResolver,
+  nodeKey,
+  symbolKey,
+  type DefinitionInfo,
+  type FileCallData,
+  type SymbolKind,
+} from "./call-graph";
+import { formatCorridorBlock, traceExecutionCorridors } from "./corridors";
 
 function resolveGrammarPath(wasmFile: string): string | null {
   const candidates = [
@@ -182,12 +192,6 @@ const CALL_NODE_TYPES = new Set(["call_expression", "new_expression", "call"]);
 
 const FUNCTION_VALUE_NODES = new Set(["arrow_function", "function_expression", "generator_function"]);
 
-type SymbolKind = "fn" | "method";
-
-function symbolKey(kind: SymbolKind, name: string): string {
-  return `${kind}:${name}`;
-}
-
 /** Name of a C++ function_definition, unwrapping its declarator chain. */
 function cppFunctionName(node: SyntaxNode, inClass: boolean): { name: string; kind: SymbolKind } | undefined {
   let decl = node.childForFieldName("declarator");
@@ -301,6 +305,137 @@ function calleeOf(node: SyntaxNode): { name: string; kind: SymbolKind } | undefi
   }
   const fnNode = node.childForFieldName("function");
   return fnNode ? calleeFromFunctionNode(fnNode) : undefined;
+}
+
+const ROUTE_METHOD_NAMES = new Set([
+  "get",
+  "post",
+  "put",
+  "patch",
+  "delete",
+  "head",
+  "options",
+  "all",
+  "use",
+  "route",
+]);
+
+/** Symbol keys named by handler arguments (identifiers / member refs). */
+function handlerKeysFromArgs(args: SyntaxNode[]): string[] {
+  const keys: string[] = [];
+  for (const arg of args) {
+    const callee = calleeFromFunctionNode(arg);
+    if (callee) keys.push(symbolKey(callee.kind, callee.name));
+  }
+  return keys;
+}
+
+/**
+ * HTTP route handlers registered by a call node, conservatively:
+ * JS/TS member calls named like route methods whose first argument is a
+ * "/"-prefixed path string (`use` also accepts bare handler args), and
+ * Go HandleFunc/Handle registrations. Plain member calls such as
+ * `cache.get("k")` never qualify.
+ */
+function routeHandlersOfCall(node: SyntaxNode, language: string): string[] {
+  if (node.type !== "call_expression") return [];
+  const fnNode = node.childForFieldName("function");
+  const argsNode = node.childForFieldName("arguments");
+  if (!fnNode || !argsNode) return [];
+  const args: SyntaxNode[] = [];
+  for (let i = 0; i < argsNode.namedChildCount; i++) {
+    const child = argsNode.namedChild(i);
+    if (child) args.push(child);
+  }
+  if (args.length === 0) return [];
+
+  if (language === "go") {
+    if (fnNode.type !== "selector_expression") return [];
+    const field = fnNode.childForFieldName("field")?.text;
+    if (field !== "HandleFunc" && field !== "Handle") return [];
+    const last = args[args.length - 1];
+    return last ? handlerKeysFromArgs([last]) : [];
+  }
+
+  if (fnNode.type !== "member_expression") return [];
+  const method = fnNode.childForFieldName("property")?.text;
+  if (!method || !ROUTE_METHOD_NAMES.has(method)) return [];
+  const first = args[0];
+  const firstIsPath =
+    first !== undefined &&
+    (first.type === "string" || first.type === "template_string") &&
+    /^['"`]\//.test(first.text);
+  if (method === "use") {
+    return handlerKeysFromArgs(firstIsPath ? args.slice(1) : args);
+  }
+  if (!firstIsPath) return [];
+  return handlerKeysFromArgs(args.slice(1));
+}
+
+/** Python route decorators (`@app.route("/x")`, `@router.get("/x")`). */
+function isPythonRouteDecorator(node: SyntaxNode): boolean {
+  if (node.type !== "decorator") return false;
+  const inner = node.namedChild(0);
+  if (!inner) return false;
+  const target = inner.type === "call" ? inner.childForFieldName("function") : inner;
+  if (!target) return false;
+  const callee = calleeFromFunctionNode(target);
+  return callee !== undefined && ROUTE_METHOD_NAMES.has(callee.name);
+}
+
+interface ExportTracking {
+  exportedSymbols: Set<string>;
+  reExports: Array<{ name: string; specifier: string }>;
+  starReExports: string[];
+}
+
+/** Records the export surface of a JS/TS export_statement. */
+function recordExports(node: SyntaxNode, language: string, tracking: ExportTracking): void {
+  const source = node.childForFieldName("source");
+  const specifier = source ? quotedSpecifier(source) : undefined;
+  const clause = node.namedChildren.find((c) => c.type === "export_clause");
+  if (specifier !== undefined) {
+    if (!clause) {
+      // `export * from "..."` (namespace re-exports carry a clause-less
+      // namespace_export child; treat plain star only).
+      if (!node.namedChildren.some((c) => c.type === "namespace_export")) {
+        tracking.starReExports.push(specifier);
+      }
+      return;
+    }
+    for (const spec of clause.namedChildren) {
+      if (spec.type !== "export_specifier") continue;
+      const name = spec.childForFieldName("name")?.text;
+      if (name) tracking.reExports.push({ name, specifier });
+    }
+    return;
+  }
+  if (clause) {
+    for (const spec of clause.namedChildren) {
+      if (spec.type !== "export_specifier") continue;
+      const name = spec.childForFieldName("name")?.text;
+      if (name) tracking.exportedSymbols.add(symbolKey("fn", name));
+    }
+    return;
+  }
+  const declaration = node.childForFieldName("declaration");
+  if (!declaration) return;
+  const def = definitionOf(declaration, language, false);
+  if (def) {
+    tracking.exportedSymbols.add(symbolKey(def.kind, def.name));
+    return;
+  }
+  if (CALLABLE_CONTAINER_NODES.has(declaration.type)) {
+    const className = declaration.childForFieldName("name")?.text;
+    if (className) tracking.exportedSymbols.add(symbolKey("fn", className));
+    return;
+  }
+  // `export const a = () => ..., b = ...`
+  for (const child of declaration.namedChildren) {
+    if (child.type !== "variable_declarator") continue;
+    const childDef = definitionOf(child, language, false);
+    if (childDef) tracking.exportedSymbols.add(symbolKey(childDef.kind, childDef.name));
+  }
 }
 
 function quotedSpecifier(node: SyntaxNode | null | undefined): string | undefined {
@@ -651,15 +786,31 @@ interface AstInspection {
   definitions: Map<string, Set<string>>;
   /** Callee symbol keys invoked outside any definition (module top level). */
   topLevelCallees: Set<string>;
+  definitionInfo: Map<string, DefinitionInfo>;
+  exportedSymbols: Set<string>;
+  reExports: Array<{ name: string; specifier: string }>;
+  starReExports: string[];
+  routeHandlers: Set<string>;
+}
+
+/** Source line where a definition starts, collapsed and capped. */
+function signatureOf(lines: string[], node: SyntaxNode): string {
+  const firstLine = (lines[node.startPosition.row] ?? "").replace(/\s+/g, " ").trim();
+  return firstLine.length > 160 ? `${firstLine.slice(0, 157)}...` : firstLine;
 }
 
 function inspectAst(root: SyntaxNode, language: string): AstInspection {
+  const sourceLines = root.text.split("\n");
   const imports: string[] = [];
   let craftNodes = 0;
   let exportedTypes = 0;
   let controlFlowNodes = 0;
   const definitions = new Map<string, Set<string>>();
   const topLevelCallees = new Set<string>();
+  const definitionInfo = new Map<string, DefinitionInfo>();
+  const ambiguous = new Set<string>();
+  const tracking: ExportTracking = { exportedSymbols: new Set(), reExports: [], starReExports: [] };
+  const routeHandlers = new Set<string>();
 
   const ensureDef = (key: string): Set<string> => {
     let callees = definitions.get(key);
@@ -669,18 +820,49 @@ function inspectAst(root: SyntaxNode, language: string): AstInspection {
     }
     return callees;
   };
+  const recordDefInfo = (key: string, node: SyntaxNode): void => {
+    if (definitionInfo.has(key)) {
+      if (definitionInfo.get(key)?.line !== node.startPosition.row + 1) ambiguous.add(key);
+      return;
+    }
+    definitionInfo.set(key, {
+      line: node.startPosition.row + 1,
+      signature: signatureOf(sourceLines, node),
+      complexity: 0,
+    });
+  };
 
   // Explicit stack keeps deep ASTs independent of the JS call stack.
-  const pending: Array<{ node: SyntaxNode; currentDef: string | null; inClass: boolean }> = [
-    { node: root, currentDef: null, inClass: false },
-  ];
+  // Exit markers close the open-definition stack so complexity counts
+  // every craft/control node inside a definition's subtree.
+  interface Pending {
+    node: SyntaxNode;
+    currentDef: string | null;
+    inClass: boolean;
+    exitDef?: string;
+  }
+  const pending: Pending[] = [{ node: root, currentDef: null, inClass: false }];
+  const openDefs: string[] = [];
   while (pending.length > 0) {
-    const { node, currentDef, inClass } = pending.pop()!;
+    const frame = pending.pop()!;
+    if (frame.exitDef !== undefined) {
+      if (openDefs[openDefs.length - 1] === frame.exitDef) openDefs.pop();
+      continue;
+    }
+    const { node, currentDef, inClass } = frame;
     const spec = importSpecifier(node, language);
     if (spec) imports.push(spec);
-    if (CRAFT_NODE_TYPES.has(node.type)) craftNodes += 1;
+    const isCraft = CRAFT_NODE_TYPES.has(node.type);
+    const isControl = CONTROL_FLOW_NODE_TYPES.has(node.type);
+    if (isCraft) craftNodes += 1;
     if (EXPORT_TYPE_NODES.has(node.type)) exportedTypes += 1;
-    if (CONTROL_FLOW_NODE_TYPES.has(node.type)) controlFlowNodes += 1;
+    if (isControl) controlFlowNodes += 1;
+    if (isCraft || isControl) {
+      for (const open of openDefs) {
+        const info = definitionInfo.get(open);
+        if (info) info.complexity += 1;
+      }
+    }
 
     let defKey = currentDef;
     let classCtx = inClass;
@@ -688,13 +870,19 @@ function inspectAst(root: SyntaxNode, language: string): AstInspection {
       classCtx = true;
       if (CALLABLE_CONTAINER_NODES.has(node.type)) {
         const className = node.childForFieldName("name")?.text;
-        if (className) ensureDef(symbolKey("fn", className));
+        if (className) {
+          ensureDef(symbolKey("fn", className));
+          recordDefInfo(symbolKey("fn", className), node);
+        }
       }
     }
     const def = definitionOf(node, language, inClass);
     if (def) {
       defKey = symbolKey(def.kind, def.name);
       ensureDef(defKey);
+      recordDefInfo(defKey, node);
+      openDefs.push(defKey);
+      pending.push({ node, currentDef: defKey, inClass: classCtx, exitDef: defKey });
     }
     if (CALL_NODE_TYPES.has(node.type)) {
       const callee = calleeOf(node);
@@ -703,6 +891,15 @@ function inspectAst(root: SyntaxNode, language: string): AstInspection {
         if (defKey) ensureDef(defKey).add(key);
         else topLevelCallees.add(key);
       }
+      for (const handlerKey of routeHandlersOfCall(node, language)) {
+        routeHandlers.add(handlerKey);
+      }
+    }
+    if (node.type === "export_statement") recordExports(node, language, tracking);
+    if (node.type === "decorated_definition" && node.namedChildren.some(isPythonRouteDecorator)) {
+      const inner = node.namedChildren.find((c) => c.type === "function_definition");
+      const innerDef = inner ? definitionOf(inner, language, inClass) : undefined;
+      if (innerDef) routeHandlers.add(symbolKey(innerDef.kind, innerDef.name));
     }
 
     for (let i = node.namedChildCount - 1; i >= 0; i--) {
@@ -710,7 +907,20 @@ function inspectAst(root: SyntaxNode, language: string): AstInspection {
       if (child) pending.push({ node: child, currentDef: defKey, inClass: classCtx });
     }
   }
-  return { craftNodes, exportedTypes, controlFlowNodes, imports, definitions, topLevelCallees };
+  for (const key of ambiguous) definitionInfo.delete(key);
+  return {
+    craftNodes,
+    exportedTypes,
+    controlFlowNodes,
+    imports,
+    definitions,
+    topLevelCallees,
+    definitionInfo,
+    exportedSymbols: tracking.exportedSymbols,
+    reExports: tracking.reExports,
+    starReExports: tracking.starReExports,
+    routeHandlers,
+  };
 }
 
 /** Line indices smart truncation always keeps: file header + type/class signatures with context. */
@@ -767,65 +977,25 @@ function smartTruncateFile(content: string, maxTokens: number): { numbered: stri
   return { numbered: finalTrunc.text, truncated: true };
 }
 
-interface FileCallData {
-  definitions: Map<string, Set<string>>;
-  topLevelCallees: Set<string>;
-}
-
 /**
  * Per-file call depth: the longest in-repo call chain hanging below any
  * symbol the file defines (its downstream height in the call graph).
- *
- * Resolution is an approximation for ranking, not program analysis:
- * resolve a local or uniquely imported symbol, never all repo-wide names.
- * Ignore ambiguous and unresolved calls. Cycles omit DFS back edges.
+ * Resolution semantics live in call-graph.ts; cycles omit DFS back edges.
  */
 function computeFileCallDepths(
   callData: Map<string, FileCallData>,
   resolvedImports: Map<string, Set<string>>,
 ): Map<string, number> {
-  const nodeKey = (file: string, symbol: string) => `${file}|${symbol}`;
-  const resolvedCalls = new Map<string, Map<string, string | undefined>>();
-  const resolve = (callerFile: string, calleeKey: string): string | undefined => {
-    let cache = resolvedCalls.get(callerFile);
-    if (!cache) resolvedCalls.set(callerFile, (cache = new Map()));
-    if (cache.has(calleeKey)) return cache.get(calleeKey);
-    let match: string | undefined;
-    if (callData.get(callerFile)?.definitions.has(calleeKey)) {
-      match = nodeKey(callerFile, calleeKey);
-    } else {
-      for (const imported of resolvedImports.get(callerFile) ?? []) {
-        if (!callData.get(imported)?.definitions.has(calleeKey)) continue;
-        if (match !== undefined) {
-          match = undefined;
-          break;
-        }
-        match = nodeKey(imported, calleeKey);
-      }
-    }
-    cache.set(calleeKey, match);
-    return match;
-  };
-
-  const graph = new Map<string, Set<string>>();
-  const addEdges = (from: string, callerFile: string, calleeKeys: Set<string>) => {
-    let edges = graph.get(from);
-    if (!edges) {
-      edges = new Set();
-      graph.set(from, edges);
-    }
-    for (const calleeKey of calleeKeys) {
-      const target = resolve(callerFile, calleeKey);
+  const graph = buildCallGraph(callData, resolvedImports);
+  const resolve = createCalleeResolver(callData, resolvedImports);
+  for (const [file, data] of callData) {
+    if (data.topLevelCallees.size === 0) continue;
+    const edges = new Set<string>();
+    for (const calleeKey of data.topLevelCallees) {
+      const target = resolve(file, calleeKey);
       if (target) edges.add(target);
     }
-  };
-  for (const [file, data] of callData) {
-    for (const [key, calleeKeys] of data.definitions) {
-      addEdges(nodeKey(file, key), file, calleeKeys);
-    }
-    if (data.topLevelCallees.size > 0) {
-      addEdges(nodeKey(file, "top:"), file, data.topLevelCallees);
-    }
+    graph.set(nodeKey(file, "top:"), edges);
   }
 
   const memo = new Map<string, number>();
@@ -1018,14 +1188,30 @@ export async function extractCoreArchitectureFiles(params: {
   maxFiles: number;
   tokenBudget: number;
   analysisRoot?: string;
-}): Promise<{ selected: SignalFile[]; coreFilePaths: Set<string> }> {
+  includeCorridors?: boolean;
+}): Promise<{
+  selected: SignalFile[];
+  coreFilePaths: Set<string>;
+  fileComplexity: Map<string, number>;
+  corridors: ExecutionCorridor[];
+  corridorTokens: number;
+}> {
   const sourceFiles = params.files.filter((f) => !f.isTest && f.language !== "markdown");
   if (sourceFiles.length === 0 || params.maxFiles <= 0 || params.tokenBudget <= 0) {
-    return { selected: [], coreFilePaths: new Set() };
+    return { selected: [], coreFilePaths: new Set(), fileComplexity: new Map(), corridors: [], corridorTokens: 0 };
   }
+  // Test files are parsed only so corridor entrypoint detection can see
+  // which source symbols integration tests exercise; they contribute no
+  // fan-in or file stats, so core scoring is unchanged by their presence.
+  const testFiles = params.files.filter((f) => f.isTest && f.language !== "markdown");
 
   const knownPaths = new Set(sourceFiles.map((f) => f.relPath));
+  const testPaths = new Set(testFiles.map((f) => f.relPath));
   const resolverCtx = buildWorkspaceContext(knownPaths, params.analysisRoot);
+  const testResolverCtx = buildWorkspaceContext(
+    new Set([...knownPaths, ...testPaths]),
+    params.analysisRoot,
+  );
   const fanInCount = new Map<string, number>();
 
   await ensureParserInit();
@@ -1037,7 +1223,8 @@ export async function extractCoreArchitectureFiles(params: {
   const callData = new Map<string, FileCallData>();
   const resolvedImports = new Map<string, Set<string>>();
   try {
-    for (const file of sourceFiles) {
+    for (const file of [...sourceFiles, ...testFiles]) {
+      const isTest = testPaths.has(file.relPath);
       const lang = await getLanguage(file.language);
       if (!lang) continue;
       parser.setLanguage(lang);
@@ -1045,21 +1232,33 @@ export async function extractCoreArchitectureFiles(params: {
       if (!tree) continue;
       try {
         const inspection = inspectAst(tree.rootNode, file.language);
-        fileStats.set(file.relPath, {
-          craftNodes: inspection.craftNodes,
-          exportedTypes: inspection.exportedTypes,
-          controlFlowNodes: inspection.controlFlowNodes,
-        });
+        if (!isTest) {
+          fileStats.set(file.relPath, {
+            craftNodes: inspection.craftNodes,
+            exportedTypes: inspection.exportedTypes,
+            controlFlowNodes: inspection.controlFlowNodes,
+          });
+        }
         callData.set(file.relPath, {
           definitions: inspection.definitions,
           topLevelCallees: inspection.topLevelCallees,
+          definitionInfo: inspection.definitionInfo,
+          exportedSymbols: inspection.exportedSymbols,
+          reExports: inspection.reExports,
+          starReExports: inspection.starReExports,
+          routeHandlers: inspection.routeHandlers,
         });
         const seenTargets = new Set<string>();
         for (const spec of inspection.imports) {
-          const target = resolveInternalImport(file.relPath, spec, file.language, resolverCtx);
+          const target = resolveInternalImport(
+            file.relPath,
+            spec,
+            file.language,
+            isTest ? testResolverCtx : resolverCtx,
+          );
           if (target && target !== file.relPath && !seenTargets.has(target)) {
             seenTargets.add(target);
-            fanInCount.set(target, (fanInCount.get(target) ?? 0) + 1);
+            if (!isTest) fanInCount.set(target, (fanInCount.get(target) ?? 0) + 1);
           }
         }
         resolvedImports.set(file.relPath, seenTargets);
@@ -1071,7 +1270,31 @@ export async function extractCoreArchitectureFiles(params: {
     parser.delete();
   }
 
-  const fileCallDepths = computeFileCallDepths(callData, resolvedImports);
+  // Call-depth scoring keeps its source-only inputs exactly; corridor
+  // tracing sees the merged graph (test files resolve into sources).
+  const sourceCallData = new Map([...callData].filter(([file]) => knownPaths.has(file)));
+  const sourceResolved = new Map([...resolvedImports].filter(([file]) => knownPaths.has(file)));
+  const fileCallDepths = computeFileCallDepths(sourceCallData, sourceResolved);
+
+  // Corridors are traced before selection so their rendered tokens come
+  // out of this stage's budget: files + corridors stay within tokenBudget,
+  // and a corridor-less run selects exactly as before.
+  const traced = params.includeCorridors === false ? [] : traceExecutionCorridors({
+    callData,
+    resolvedImports,
+    sourceFiles: knownPaths,
+    testFiles: testPaths,
+    knownPaths,
+    analysisRoot: params.analysisRoot,
+  });
+  let corridorTokens = 0;
+  const corridors = traced.filter((corridor, i) => {
+    const cost = countTokens(formatCorridorBlock(corridor, i + 1));
+    if (corridorTokens + cost > params.tokenBudget) return false;
+    corridorTokens += cost;
+    return true;
+  });
+  const selectionBudget = Math.max(0, params.tokenBudget - corridorTokens);
 
   const scored: Array<{
     file: DiscoveredFile;
@@ -1083,6 +1306,7 @@ export async function extractCoreArchitectureFiles(params: {
     typePenalty: number;
     boilerplatePenalty: number;
   }> = [];
+  const fileComplexity = new Map<string, number>();
   for (const f of sourceFiles) {
     const stats = fileStats.get(f.relPath) ?? { craftNodes: 0, exportedTypes: 0, controlFlowNodes: 0 };
     let craftNodes = stats.craftNodes;
@@ -1101,6 +1325,7 @@ export async function extractCoreArchitectureFiles(params: {
     const fanIn = fanInCount.get(f.relPath) ?? 0;
     const craftDensity = f.loc > 0 ? (craftNodes / f.loc) * 100 : 0;
     const callDepth = fileCallDepths.get(f.relPath) ?? 0;
+    fileComplexity.set(f.relPath, craftDensity);
 
     let boilerplatePenalty = 0;
     const nonEmptyLines = f.content.split("\n").filter((l) => l.trim().length > 0);
@@ -1153,7 +1378,7 @@ export async function extractCoreArchitectureFiles(params: {
 
   for (const item of scored) {
     if (selected.length >= params.maxFiles) break;
-    const remaining = params.tokenBudget - usedTokens;
+    const remaining = selectionBudget - usedTokens;
     if (remaining < 300) break;
 
     const perFileCap = Math.min(remaining, 4000);
@@ -1185,5 +1410,5 @@ export async function extractCoreArchitectureFiles(params: {
     usedTokens += tokenCount;
   }
 
-  return { selected, coreFilePaths };
+  return { selected, coreFilePaths, fileComplexity, corridors, corridorTokens };
 }

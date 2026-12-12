@@ -71,11 +71,70 @@ export const TypeInvariantsSectionSchema = z.object({
   truncated: z.number().int().nonnegative(),
 });
 
+/** Deep-history hotspot summary recorded when git mining runs. */
+export const GitHistorySchema = z.object({
+  /** Commits scanned from (possibly deepened) metadata history. */
+  depth: z.number().int().nonnegative(),
+  hotspotFiles: z.array(
+    z.object({
+      path: z.string(),
+      /** Fix-subject commits touching the file across the scanned history. */
+      churn: z.number().int().nonnegative(),
+      /** Stage 2 craft density for the file (complexity proxy). */
+      complexity: z.number().nonnegative(),
+    }),
+  ),
+});
+
+/** A proven anti-pattern mined from reverts, hotfixes, or mechanism removals. */
+export const BattleScarSchema = z.object({
+  kind: z.enum(["revert", "hotfix", "replacement"]),
+  triedSubject: z.string(),
+  triedSha: z.string(),
+  failureContext: z.string(),
+  revertSha: z.string().optional(),
+  replacementSha: z.string().optional(),
+  replacementSubject: z.string().optional(),
+  files: z.array(z.string()),
+});
+
+export const CorridorViaSchema = z.enum([
+  "package_export",
+  "cli",
+  "entry_file",
+  "http_route",
+  "integration_test",
+]);
+
+export const CorridorHopSchema = z.object({
+  file: z.string(),
+  line: z.number().int().positive(),
+  symbol: z.string(),
+  kind: z.enum(["fn", "method"]),
+  signature: z.string(),
+});
+
+export const CorridorEntrypointSchema = CorridorHopSchema.extend({
+  via: CorridorViaSchema,
+});
+
+/** Ordered entrypoint -> leaf call trace through the symbol call graph. */
+export const ExecutionCorridorSchema = z.object({
+  entrypoint: CorridorEntrypointSchema,
+  hops: z.array(CorridorHopSchema).min(2),
+  filesTouched: z.array(z.string()),
+  /** Summed control-flow + craft nodes across hops; drives ranking. */
+  complexity: z.number().int().nonnegative(),
+  tokenCount: z.number().int().nonnegative(),
+});
+
 export const SignalBundleSchema = z.object({
   profile: RepoProfileSchema,
   totalTokens: z.number().int().nonnegative(),
   files: z.array(SignalFileSchema),
   commits: z.array(SignalCommitSchema),
+  /** Execution corridors traced from entrypoints; omitted when none qualify. */
+  corridors: z.array(ExecutionCorridorSchema).optional(),
   /** Compact repo map for drill-down fetch requests; present only with --drill-down. */
   skeleton: z
     .object({
@@ -100,6 +159,9 @@ export const SignalBundleSchema = z.object({
   /** Type-level design invariants (state machines, phantom types, sealed
    * hierarchies, validated newtypes) extracted as mining evidence. */
   invariants: TypeInvariantsSectionSchema.optional(),
+  gitHistory: GitHistorySchema.optional(),
+  battleScars: z.array(BattleScarSchema).optional(),
+  graveyardScannedDepth: z.number().int().nonnegative().optional(),
 });
 
 export type SignalFile = z.infer<typeof SignalFileSchema>;
@@ -108,6 +170,12 @@ export type SignalCommit = z.infer<typeof SignalCommitSchema>;
 export type TypeInvariantKind = z.infer<typeof TypeInvariantKindSchema>;
 export type TypeInvariant = z.infer<typeof TypeInvariantSchema>;
 export type TypeInvariantsSection = z.infer<typeof TypeInvariantsSectionSchema>;
+export type GitHistory = z.infer<typeof GitHistorySchema>;
+export type BattleScar = z.infer<typeof BattleScarSchema>;
+export type CorridorVia = z.infer<typeof CorridorViaSchema>;
+export type CorridorHop = z.infer<typeof CorridorHopSchema>;
+export type CorridorEntrypoint = z.infer<typeof CorridorEntrypointSchema>;
+export type ExecutionCorridor = z.infer<typeof ExecutionCorridorSchema>;
 export type SignalBundle = z.infer<typeof SignalBundleSchema>;
 export type RepoSkeleton = NonNullable<SignalBundle["skeleton"]>;
 export type SkeletonFile = RepoSkeleton["files"][number];

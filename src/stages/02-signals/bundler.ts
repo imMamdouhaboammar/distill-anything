@@ -6,6 +6,8 @@ import { extractCoreArchitectureFiles } from "./ast-graph";
 import { mineHighSignalCommits } from "./git-miner";
 import { detectTypeInvariants } from "./invariants";
 import { buildRepoSkeleton } from "./skeleton";
+import { mineGitHistory } from "./git-miner";
+import { mineBattleScars } from "./graveyard";
 import { huntEdgeCaseTests } from "./test-hunter";
 
 /** Token budgets for the four signal buckets (A core is total minus B/C/D). */
@@ -95,6 +97,7 @@ export async function buildSignalBundle(params: {
   /** Attach the repo skeleton used by drill-down fetch requests. */
   includeSkeleton?: boolean;
   includeInvariants?: boolean;
+  includeCorridors?: boolean;
 }): Promise<SignalBundle> {
   const { ingest, maxFiles, maxCommits, gitDepth } = params;
   const budgets = params.budgets ?? DEFAULT_SIGNAL_BUDGETS;
@@ -125,6 +128,7 @@ export async function buildSignalBundle(params: {
     maxFiles: maxCoreFiles,
     tokenBudget: prelimCoreBudget,
     analysisRoot: ingest.analysisRoot,
+    includeCorridors: false,
   });
 
   // Repository-relative analysis subpath ("" when analyzing the repo root)
@@ -132,16 +136,19 @@ export async function buildSignalBundle(params: {
     .split(sep)
     .join("/");
 
-  const commits = ingest.isGitRepo
-    ? mineHighSignalCommits({
+  const mined = ingest.isGitRepo
+    ? mineGitHistory({
         repoRoot: ingest.repoRoot,
+        // Scan the deepened metadata history when ingest provided it.
         gitDepth,
         maxCommits,
         tokenBudget: budgets.commits,
         coreFilePaths: prelimCore.coreFilePaths,
+        fileComplexity: prelimCore.fileComplexity,
         subpath: analysisSubpath || undefined,
       })
-    : [];
+    : null;
+  const commits = mined?.commits ?? [];
   const commitsTokens = commits.reduce((sum, c) => sum + c.tokenCount, 0);
 
   const tests = huntEdgeCaseTests({
@@ -155,18 +162,21 @@ export async function buildSignalBundle(params: {
   // Unused tokens from Buckets B/C/D roll over into Bucket A
   const finalCoreBudget = budgets.total - commitsTokens - testsTokens - docsTokens - invariantsTokens;
   const core =
-    finalCoreBudget > prelimCoreBudget
+    finalCoreBudget > prelimCoreBudget || params.includeCorridors
       ? await extractCoreArchitectureFiles({
           files: ingest.files,
           maxFiles: maxCoreFiles,
           tokenBudget: finalCoreBudget,
           analysisRoot: ingest.analysisRoot,
+          includeCorridors: params.includeCorridors ?? false,
         })
       : prelimCore;
 
   const allFiles = [...core.selected, ...tests, ...docs];
+  // Corridor tokens already came out of the core selection budget; they
+  // are counted here so the bundle total stays honest against the cap.
   const totalTokens =
-    allFiles.reduce((sum, f) => sum + f.tokenCount, 0) + commitsTokens + invariantsTokens;
+    allFiles.reduce((sum, f) => sum + f.tokenCount, 0) + commitsTokens + invariantsTokens + core.corridorTokens;
 
   // The skeleton is prompt-side navigation for drill-down fetches; its tokens
   // are accounted on the drill-down calls, not against the signal budgets.
@@ -176,12 +186,27 @@ export async function buildSignalBundle(params: {
       })
     : undefined;
 
+  // Battle scars ride the bundle as compiler evidence; they are not miner
+  // input, so they do not consume signal token budgets.
+  const graveyard = params.includeInvariants && ingest.isGitRepo
+    ? mineBattleScars({
+        repoRoot: ingest.repoRoot,
+        gitDepth,
+        coreFilePaths: prelimCore.coreFilePaths,
+        subpath: analysisSubpath || undefined,
+      })
+    : null;
+
   return {
     profile: ingest.profile,
     totalTokens,
     files: allFiles,
     commits,
     ...(invariants ? { invariants } : {}),
+    ...(core.corridors.length > 0 ? { corridors: core.corridors } : {}),
     ...(skeleton ? { skeleton } : {}),
+    ...(mined ? { gitHistory: mined.history } : {}),
+    ...(graveyard && graveyard.scars.length > 0 ? { battleScars: graveyard.scars } : {}),
+    ...(graveyard ? { graveyardScannedDepth: graveyard.scannedDepth } : {}),
   };
 }

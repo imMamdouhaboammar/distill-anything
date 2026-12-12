@@ -2,6 +2,7 @@ import type { RepoProfile } from "../../schemas/repo-profile";
 import type { DocConflictFinding } from "../../schemas/doc-conflicts";
 import type { VerifiedPattern } from "../../schemas/novelty";
 import type { GroundingMode } from "../../schemas/report";
+import type { BattleScar } from "../../schemas/signal-bundle";
 import { formatSourceAttribution } from "../../core/attribution";
 import { countTokens } from "../../core/tokens";
 
@@ -18,6 +19,13 @@ function limitWords(text: string, maxWords: number): string {
   return `${words.slice(0, maxWords).join(" ")}…`;
 }
 
+function scarLine(scar: BattleScar): string {
+  const commit = scar.triedSha.slice(0, 8);
+  return scar.kind === "revert" && scar.revertSha
+    ? `- Explicit revert: ${commit} → ${scar.revertSha.slice(0, 8)}. Cause and replacement not established.`
+    : `- Historical change: ${commit}. Investigate before drawing a conclusion.`;
+}
+
 function buildSkillMarkdown(params: {
   profile: RepoProfile;
   operatingConstraints: string[];
@@ -27,11 +35,13 @@ function buildSkillMarkdown(params: {
   quickRulesLimit?: number;
   docConflicts?: DocConflictFinding[] | undefined;
   conflictLimit?: number;
+  battleScars?: BattleScar[];
+  battleScarsLimit?: number;
   unverified?: boolean;
   groundingMode?: GroundingMode;
   semanticGroundingSkipped?: boolean;
 }): string {
-  const { profile, operatingConstraints, patterns, maxCellWords, includeQuickRules, quickRulesLimit, docConflicts, conflictLimit, unverified, groundingMode, semanticGroundingSkipped } = params;
+  const { profile, operatingConstraints, patterns, maxCellWords, includeQuickRules, quickRulesLimit, docConflicts, conflictLimit, battleScars, battleScarsLimit, unverified, groundingMode, semanticGroundingSkipped } = params;
   const topCategories = Array.from(new Set(patterns.map((p) => p.pattern.category))).slice(0, 3).join(", ");
   const constraintsSummary = limitWords(operatingConstraints[0] ?? "high reliability or performance is required", 16);
 
@@ -99,6 +109,18 @@ function buildSkillMarkdown(params: {
     }
   }
 
+  const scarSlice = (battleScars ?? []).slice(0, battleScarsLimit ?? battleScars?.length ?? 0);
+  if (scarSlice.length > 0) {
+    lines.push(
+      "",
+      "## Battle Scars (Historical Hints)",
+      "Commit history is context only, not proof of a failure or engineering recommendation.",
+    );
+    for (const scar of scarSlice) {
+      lines.push(scarLine(scar));
+    }
+  }
+
   return `${lines.join("\n")}\n`;
 }
 
@@ -108,6 +130,7 @@ export function renderSkillIndex(params: {
   operatingConstraints: string[];
   patterns: VerifiedPattern[];
   docConflicts?: DocConflictFinding[] | undefined;
+  battleScars?: BattleScar[];
   unverified?: boolean;
   groundingMode?: GroundingMode;
   semanticGroundingSkipped?: boolean;
@@ -169,6 +192,7 @@ export function renderSkillIndex(params: {
         maxCellWords: words,
         includeQuickRules: false,
         conflictLimit,
+        battleScarsLimit: 0,
       });
       const tokens = countTokens(markdown);
       if (tokens <= SKILL_INDEX_HARD_CAP) {

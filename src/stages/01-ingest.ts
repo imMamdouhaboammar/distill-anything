@@ -263,6 +263,8 @@ export async function ingestRepository(options: {
       throw new Error(`Failed to clone repository "${options.source}": ${clone.stderr}`);
     }
     repoRoot = tempDir;
+
+
   } else {
     repoRoot = resolve(options.source);
     if (!existsSync(repoRoot) || !statSync(repoRoot).isDirectory()) {
@@ -453,7 +455,14 @@ export async function ingestRepository(options: {
       },
     };
 
-    return { repoRoot, analysisRoot, profile, files, isGitRepo, cleanup };
+    return {
+      repoRoot,
+      analysisRoot,
+      profile,
+      files,
+      isGitRepo,
+      cleanup,
+    };
   } catch (err) {
     cleanup();
     throw err;
