@@ -3,7 +3,7 @@ import { NoveltyDetailSchema, NoveltyJudgeOutputSchema, type VerifiedPattern } f
 import { RepoProfileSchema } from "./repo-profile";
 
 export const StageCostSchema = z.object({
-  stage: z.enum(["miner", "semantic_grounder", "novelty_baseline", "novelty_adversary", "novelty_judge", "merge_synthesizer", "incremental_updater"]),
+  stage: z.enum(["miner", "miner_drilldown", "semantic_grounder", "novelty_baseline", "novelty_adversary", "novelty_judge", "merge_synthesizer", "incremental_updater"]),
   model: z.string(),
   inputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
@@ -86,6 +86,19 @@ export function collectKeptNoveltyAudits(patterns: VerifiedPattern[]): z.infer<t
     : []);
 }
 
+/** Drill-down fetch accounting recorded when --drill-down runs. */
+export const DrillDownReportSchema = z.object({
+  rounds: z.number().int().nonnegative(),
+  requests: z.array(
+    z.object({
+      filePath: z.string(),
+      symbol: z.string().optional(),
+      status: z.enum(["fetched", "rejected", "over_budget"]),
+      tokens: z.number().int().nonnegative(),
+    }),
+  ),
+});
+
 export const DistillReportSchema = z.object({
   version: z.literal("1.0"),
   tool: z.string().optional(),
@@ -104,6 +117,7 @@ export const DistillReportSchema = z.object({
   patternsKept: z.number().int().nonnegative(),
   patternsDropped: z.array(DroppedPatternLogSchema),
   clusters: z.array(ClusterCoverageSchema).optional(),
+  drillDown: DrillDownReportSchema.optional(),
   partialOverlapPatterns: z.array(PartialOverlapPatternLogSchema).optional(),
   mergedFrom: z.array(MergedSourceInfoSchema).optional(),
   updateHistory: z.array(UpdateHistoryEntrySchema).optional(),
@@ -117,6 +131,7 @@ export const DistillReportSchema = z.object({
 export type GroundingMode = z.infer<typeof GroundingModeSchema>;
 export type SignalBudgetsReport = z.infer<typeof SignalBudgetsReportSchema>;
 export type ClusterCoverage = z.infer<typeof ClusterCoverageSchema>;
+export type DrillDownReport = z.infer<typeof DrillDownReportSchema>;
 export type StageCost = z.infer<typeof StageCostSchema>;
 export type DroppedPatternLog = z.infer<typeof DroppedPatternLogSchema>;
 export type SemanticGroundingNote = z.infer<typeof SemanticGroundingNoteSchema>;

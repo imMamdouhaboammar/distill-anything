@@ -27,8 +27,31 @@ export const SignalBundleSchema = z.object({
   totalTokens: z.number().int().nonnegative(),
   files: z.array(SignalFileSchema),
   commits: z.array(SignalCommitSchema),
+  /** Compact repo map for drill-down fetch requests; present only with --drill-down. */
+  skeleton: z
+    .object({
+      files: z.array(
+        z.object({
+          path: z.string(),
+          language: z.string(),
+          symbols: z.array(
+            z.object({
+              name: z.string(),
+              signature: z.string(),
+              startLine: z.number().int().positive(),
+            }),
+          ),
+          docLines: z.array(z.string()),
+        }),
+      ),
+      totalTokens: z.number().int().nonnegative(),
+      truncatedFiles: z.number().int().nonnegative(),
+    })
+    .optional(),
 });
 
 export type SignalFile = z.infer<typeof SignalFileSchema>;
 export type SignalCommit = z.infer<typeof SignalCommitSchema>;
 export type SignalBundle = z.infer<typeof SignalBundleSchema>;
+export type RepoSkeleton = NonNullable<SignalBundle["skeleton"]>;
+export type SkeletonFile = RepoSkeleton["files"][number];

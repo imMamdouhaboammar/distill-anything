@@ -65,6 +65,7 @@ export const CliRepoOptionsSchema = z
     maxFiles: z.coerce.number().int().positive().max(1000).default(40),
     deep: z.boolean().default(false),
     clustered: z.boolean().default(false),
+    drillDown: z.boolean().default(false),
     maxCommits: z.coerce.number().int().nonnegative().max(50).default(25),
     dryRun: z.boolean().default(false),
     update: z.boolean().default(false),
@@ -82,6 +83,13 @@ export const CliRepoOptionsSchema = z
         code: z.ZodIssueCode.custom,
         message: "--deep cannot be combined with --update; use --deep for a full distillation.",
         path: ["deep"],
+      });
+    }
+    if (val.drillDown && (val.update || val.dryRun)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["drillDown"],
+        message: "--drill-down cannot be combined with --update or --dry-run.",
       });
     }
     // The historical --max-files cap (100) still applies outside deep mode;
@@ -402,6 +410,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--deep", "Deep full-distillation signal budgets (240K tokens; default --max-files 160; incompatible with --update)", false)
     .option("--max-commits <n>", "Maximum high-signal git diffs included in SignalBundle", "25")
     .option("--clustered", "Mine patterns per subsystem cluster (one miner call per cluster) instead of one bundle-wide call; incompatible with --update and --dry-run", false)
+    .option("--drill-down", "Let the miner request bounded file/symbol fetches from a repo skeleton before mining; incompatible with --update and --dry-run", false)
     .option("--git-depth <n>", "Shallow clone depth for remote repositories", "150")
     .option("--min-novelty <1-5>", "Minimum novelty score (1-5) required to keep a pattern (default: 3)")
     .option("--skip-novelty", "Bypass Stage 4 (marks output unverified)", false)
@@ -440,6 +449,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
         deep,
         maxCommits: opts.maxCommits,
         clustered: Boolean(opts.clustered),
+        drillDown: Boolean(opts.drillDown),
         gitDepth: opts.gitDepth,
         minNovelty: opts.minNovelty,
         skipNovelty: Boolean(opts.skipNovelty),

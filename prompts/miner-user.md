@@ -13,5 +13,10 @@ PREVIOUS EXTRACTION HAD GROUNDING ERRORS. Fix these exact citation issues:
 ## Source Files (1-indexed line numbers)
 {{filesSection}}
 
+{{#if drillDownSection}}
+## Drill-Down Fetches (requested from the repo skeleton; true line numbers)
+{{drillDownSection}}
+{{/if}}
+
 ## High-Signal Git Commits & Diffs
 {{commitsSection}}

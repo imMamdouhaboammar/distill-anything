@@ -1,12 +1,13 @@
 import type { SignalBundle } from "../../schemas/signal-bundle";
 import { PatternMiningOutputSchema, type CandidatePattern } from "../../schemas/pattern";
-import type { ClusterCoverage, DroppedPatternLog, SemanticGroundingNote } from "../../schemas/report";
+import type { ClusterCoverage, DroppedPatternLog, DrillDownReport, SemanticGroundingNote } from "../../schemas/report";
 import type { BudgetLedger } from "../../core/budget";
 import type { ReasoningEffort } from "../../core/config";
 import { callStructuredLlm } from "../../core/llm";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { formatCommitBlock } from "../02-signals/git-miner";
 import { dedupePatterns, partitionCoreFiles, type FileCluster } from "./cluster";
+import { runDrillDown } from "./drilldown";
 import { groundCandidatePatterns } from "./grounder";
 import { verifyPatternsSemantically } from "./semantic-grounder";
 
@@ -29,6 +30,8 @@ export interface MiningResult {
   semanticGroundingSkipped: boolean;
   /** Per-cluster coverage; present only when clustered mining ran. */
   clusters?: ClusterCoverage[];
+  /** Drill-down fetch accounting; present only when drill-down ran. */
+  drillDown?: DrillDownReport;
 }
 
 interface MineParams {
@@ -42,6 +45,10 @@ interface MineParams {
   /** Mine one call per subsystem cluster instead of one bundle-wide call. */
   clustered?: boolean;
   skipSemanticGrounding?: boolean;
+  /** Let the miner request bounded fetches from the repo skeleton first. */
+  drillDown?: boolean;
+  /** Rendered drill-down fetches shared by every mining call. */
+  drillDownSection?: string;
 }
 
 interface BundleMiningOutcome {
@@ -57,7 +64,11 @@ interface BundleMiningOutcome {
   semanticNotes: SemanticGroundingNote[];
 }
 
-function buildMinerUserPrompt(bundle: SignalBundle, groundingFeedback?: string): string {
+function buildMinerUserPrompt(
+  bundle: SignalBundle,
+  groundingFeedback?: string,
+  drillDownSection?: string,
+): string {
   const userTemplate = loadPromptTemplate("miner-user.md");
 
   const filesSection = bundle.files
@@ -79,6 +90,7 @@ function buildMinerUserPrompt(bundle: SignalBundle, groundingFeedback?: string):
     subpath: bundle.profile.subpath,
     groundingFeedback,
     filesSection,
+    drillDownSection,
     commitsSection,
   });
 }
@@ -103,7 +115,7 @@ async function mineBundleView(
   let lastConstraints: string[] = [];
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    const userPrompt = buildMinerUserPrompt(bundle, feedback);
+    const userPrompt = buildMinerUserPrompt(bundle, feedback, params.drillDownSection);
     const { object } = await invokeLlm({
       stage: "miner",
       modelId: params.modelId,
@@ -246,6 +258,27 @@ async function mineClustered(
 
 /** Runs Stage 3 Pattern Mining with one automatic grounding-repair retry if >50% fail. */
 export async function minePatterns(params: MineParams): Promise<MiningResult> {
+  let drillDownReport: DrillDownReport | undefined;
+  if (params.drillDown && params.bundle.skeleton) {
+    const drill = await runDrillDown({
+      bundle: params.bundle,
+      analysisRoot: params.analysisRoot,
+      modelId: params.modelId,
+      reasoningEffort: params.reasoningEffort,
+      codexPath: params.codexPath,
+      budget: params.budget,
+      llmCall: params.llmCall,
+    });
+    drillDownReport = drill.report;
+    if (drill.section.length > 0) {
+      params = { ...params, drillDownSection: drill.section };
+    }
+  }
+  const result = await minePatternsInner(params);
+  return drillDownReport ? { ...result, drillDown: drillDownReport } : result;
+}
+
+async function minePatternsInner(params: MineParams): Promise<MiningResult> {
   const systemPrompt = loadPromptTemplate("miner-system.md");
 
   if (params.clustered) {

@@ -716,6 +716,9 @@ function writeDistillReport(params: {
   if (params.mined.clusters) {
     report.clusters = params.mined.clusters;
   }
+  if (params.mined.drillDown) {
+    report.drillDown = params.mined.drillDown;
+  }
   const keptNoveltyAudits = collectKeptNoveltyAudits(params.keptPatterns ?? []);
   if (keptNoveltyAudits.length > 0) report.keptNoveltyAudits = keptNoveltyAudits;
   writeFileSync(join(params.outSkillDir, "distill-report.json"), JSON.stringify(report, null, 2));
@@ -768,6 +771,7 @@ async function runRepoOrFindingsMining(
       maxCommits: options.maxCommits,
       gitDepth: options.gitDepth,
       budgets,
+      includeSkeleton: options.drillDown,
     });
     if (options.dryRun) {
       reporter.printDryRun(bundle, exec.effectiveModel, budget);
@@ -782,6 +786,7 @@ async function runRepoOrFindingsMining(
       codexPath: exec.codexPath,
       budget,
       clustered: options.clustered,
+      drillDown: options.drillDown,
       skipSemanticGrounding: options.noSemanticGrounding,
     });
     return {
