@@ -1,0 +1,198 @@
+name: "Distill Anything"
+description: "Distill a repository into a grounded, novelty-verified Agent Skill; optionally refresh it on a schedule and open a PR."
+author: "Mamdouh Aboammar"
+branding:
+  icon: "book-open"
+  color: "purple"
+
+inputs:
+  target:
+    description: "Repository to distill: a local path (relative to the workspace) or a Git URL."
+    required: false
+    default: "."
+  output-dir:
+    description: "Directory where <skill-slug>/ will be written."
+    required: false
+    default: ".claude/skills"
+  name:
+    description: "Override the output skill folder name (kebab-case)."
+    required: false
+    default: ""
+  subpath:
+    description: "Restrict analysis to a package inside a monorepo."
+    required: false
+    default: ""
+  mode:
+    description: "fresh (full distill) or update (incremental refresh from git deltas since the skill's lastCommitSha)."
+    required: false
+    default: "fresh"
+  deep:
+    description: "Deep full-distillation signal budgets (240K tokens, 160 files). Incompatible with mode=update."
+    required: false
+    default: "false"
+  clustered:
+    description: "Mine patterns per subsystem cluster. Incompatible with mode=update."
+    required: false
+    default: "false"
+  thorough-novelty:
+    description: "Three blind baselines, an adversary, and three judgments per pattern."
+    required: false
+    default: "false"
+  max-budget:
+    description: "Hard USD cap for LLM calls (CLI default applies when empty)."
+    required: false
+    default: ""
+  model:
+    description: "Primary Codex model for pattern mining."
+    required: false
+    default: ""
+  judge-model:
+    description: "Codex model for novelty baselines and judging."
+    required: false
+    default: ""
+  reasoning:
+    description: "Codex thinking effort override (low|medium|high|xhigh|max|ultra)."
+    required: false
+    default: ""
+  judge-reasoning:
+    description: "Codex judge thinking effort override."
+    required: false
+    default: ""
+  min-novelty:
+    description: "Minimum novelty score (1-5) required to keep a pattern (CLI default 3)."
+    required: false
+    default: ""
+  publish:
+    description: "Publish the compiled skill to an awesome-distilled-skills repository."
+    required: false
+    default: "false"
+  publish-repo:
+    description: "Awesome repository override (owner/repo or Git URL) used when publish is true."
+    required: false
+    default: ""
+  extra-args:
+    description: "Extra CLI flags appended verbatim (whitespace-separated; quoted values unsupported)."
+    required: false
+    default: ""
+  fail-on-zero-patterns:
+    description: "Fail the step when zero patterns survive the novelty gate (default: succeed with patterns-kept=0)."
+    required: false
+    default: "false"
+  open-pr:
+    description: "Commit the skill under output-dir and open (or update) a PR in the calling repository. Requires contents:write and pull-requests:write."
+    required: false
+    default: "false"
+  github-token:
+    description: "Token used for the optional PR step."
+    required: false
+    default: "${{ github.token }}"
+  openai-api-key:
+    description: "OpenAI API key used to authenticate the Muse non-interactively."
+    required: false
+    default: ""
+  install-codex:
+    description: "Install and authenticate the Muse. Set false when the runner already provides an authenticated codex."
+    required: false
+    default: "true"
+
+outputs:
+  patterns-kept:
+    description: "Number of patterns that survived verification."
+    value: "${{ steps.distill.outputs.patterns-kept }}"
+  patterns-dropped:
+    description: "Number of candidate patterns dropped by grounding/novelty checks."
+    value: "${{ steps.distill.outputs.patterns-dropped }}"
+  skill-path:
+    description: "Path of the compiled skill directory."
+    value: "${{ steps.distill.outputs.skill-path }}"
+  report-path:
+    description: "Path of distill-report.json."
+    value: "${{ steps.distill.outputs.report-path }}"
+  changed:
+    description: "true when at least one pattern was kept."
+    value: "${{ steps.distill.outputs.changed }}"
+  summary:
+    description: "One-line human summary of the run."
+    value: "${{ steps.distill.outputs.summary }}"
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Bun
+      uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: latest
+
+    - name: Install distill-anything dependencies
+      shell: bash
+      working-directory: "${{ github.action_path }}"
+      run: bun install --frozen-lockfile
+
+    - name: Install and authenticate Codex
+      if: inputs.install-codex == 'true'
+      shell: bash
+      env:
+        OPENAI_API_KEY: "${{ inputs.openai-api-key }}"
+      run: |
+        bun install -g @openai/codex
+        if [ -n "$OPENAI_API_KEY" ]; then
+          printf '%s' "$OPENAI_API_KEY" | codex login --with-api-key
+        fi
+
+    - name: Run distill
+      id: distill
+      shell: bash
+      env:
+        DISTILL_ACTION_PATH: "${{ github.action_path }}"
+        DISTILL_TARGET: "${{ inputs.target }}"
+        DISTILL_OUTPUT_DIR: "${{ inputs.output-dir }}"
+        DISTILL_NAME: "${{ inputs.name }}"
+        DISTILL_SUBPATH: "${{ inputs.subpath }}"
+        DISTILL_MODE: "${{ inputs.mode }}"
+        DISTILL_DEEP: "${{ inputs.deep }}"
+        DISTILL_CLUSTERED: "${{ inputs.clustered }}"
+        DISTILL_THOROUGH_NOVELTY: "${{ inputs.thorough-novelty }}"
+        DISTILL_MAX_BUDGET: "${{ inputs.max-budget }}"
+        DISTILL_MODEL: "${{ inputs.model }}"
+        DISTILL_JUDGE_MODEL: "${{ inputs.judge-model }}"
+        DISTILL_REASONING: "${{ inputs.reasoning }}"
+        DISTILL_JUDGE_REASONING: "${{ inputs.judge-reasoning }}"
+        DISTILL_MIN_NOVELTY: "${{ inputs.min-novelty }}"
+        DISTILL_PUBLISH: "${{ inputs.publish }}"
+        DISTILL_PUBLISH_REPO: "${{ inputs.publish-repo }}"
+        DISTILL_EXTRA_ARGS: "${{ inputs.extra-args }}"
+        DISTILL_FAIL_ON_ZERO: "${{ inputs.fail-on-zero-patterns }}"
+      run: bun run "${{ github.action_path }}/scripts/action-run.ts"
+
+    - name: Upload skill and report
+      if: always() && steps.distill.outputs.report-path != ''
+      uses: actions/upload-artifact@v4
+      with:
+        name: distill-skill
+        path: |
+          ${{ steps.distill.outputs.report-path }}
+          ${{ steps.distill.outputs.skill-path }}
+        if-no-files-found: ignore
+
+    - name: Open or update skill PR
+      if: inputs.open-pr == 'true' && steps.distill.outputs.changed == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: "${{ inputs.github-token }}"
+        OUTPUT_DIR: "${{ inputs.output-dir }}"
+        SUMMARY: "${{ steps.distill.outputs.summary }}"
+      run: |
+        set -euo pipefail
+        git config user.name "github-actions[bot]"
+        git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+        git checkout -B distill/skill-update
+        git add "$OUTPUT_DIR"
+        if git diff --cached --quiet; then
+          echo "Skill unchanged; nothing to PR."
+          exit 0
+        fi
+        git commit -m "distill: refresh agent skill"
+        git push --force-with-lease origin distill/skill-update
+        gh pr create --title "distill: refresh agent skill" \
+          --body "Automated by the distill-anything GitHub Action. ${SUMMARY}" \
+          || echo "PR for distill/skill-update already exists; branch updated."

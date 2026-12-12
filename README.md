@@ -471,6 +471,118 @@ All shared flags (`--out`, `--name`, `--subpath`, `--model`, `--judge-model`, `-
 
 ---
 
+## GitHub Action
+
+The repository root ships a composite action (`action.yml`) that runs distill in CI and can keep a committed skill current automatically. It installs Bun and the Muse, runs the CLI, uploads `distill-report.json` plus the skill directory as artifacts, and optionally opens a PR with the refreshed skill.
+
+### Inputs
+
+| Input | Default | Purpose |
+| :--- | :--- | :--- |
+| `target` | `.` | Local path (relative to the workspace) or Git URL to distill. |
+| `output-dir` | `.claude/skills` | Directory where `<skill-slug>/` is written. |
+| `name` | | Override the skill folder name. |
+| `subpath` | | Restrict analysis to a monorepo package. |
+| `mode` | `fresh` | `fresh` full distill, or `update` incremental refresh from git deltas. |
+| `deep` / `clustered` / `thorough-novelty` | `false` | Depth flags (deep/clustered are incompatible with `mode: update`). |
+| `max-budget` | | Hard USD cap (CLI default when empty). |
+| `model` / `judge-model` | | Codex model passthrough. |
+| `reasoning` / `judge-reasoning` | | Thinking-effort passthrough. |
+| `min-novelty` | | Minimum novelty score 1–5 (CLI default 3). |
+| `publish` / `publish-repo` | `false` | Publish to an awesome-distilled-skills repository. |
+| `extra-args` | | Extra CLI flags, whitespace-separated. |
+| `fail-on-zero-patterns` | `false` | Fail the step when zero patterns survive (otherwise succeeds with `patterns-kept: 0`). |
+| `open-pr` | `false` | Commit the skill and open/update a PR in the calling repository. |
+| `github-token` | `${{ github.token }}` | Token for the PR step. |
+| `openai-api-key` | | Authenticates the Muse non-interactively. |
+| `install-codex` | `true` | Set `false` when the runner already provides an authenticated `codex`. |
+
+### Outputs
+
+| Output | Meaning |
+| :--- | :--- |
+| `patterns-kept` / `patterns-dropped` | Verification outcome counts from `distill-report.json`. |
+| `skill-path` / `report-path` | Paths of the compiled skill and its report. |
+| `changed` | `true` when at least one pattern was kept. |
+| `summary` | One-line human summary (also written to the step summary). |
+
+### Example: weekly skill refresh with PR
+
+```yaml
+name: Refresh agent skill
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  distill:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # update mode needs history since the skill's lastCommitSha
+      - uses: imMamdouhaboammar/distill-anything@main
+        with:
+          mode: update
+          open-pr: true
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+```
+
+### Example: distill a dependency on PRs
+
+```yaml
+name: Distill dependency
+on:
+  pull_request:
+    paths: ["package.json", "bun.lock"]
+
+jobs:
+  distill:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: distill
+        uses: imMamdouhaboammar/distill-anything@main
+        with:
+          target: https://github.com/example/engine
+          deep: true
+          thorough-novelty: true
+          max-budget: "25"
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+      - if: steps.distill.outputs.changed == 'true'
+        run: echo "${{ steps.distill.outputs.summary }}"
+```
+
+### Smoke test
+
+A minimal self-test (drop into `.github/workflows/action-smoke.yml` in a fork or test repository) runs the action against the checked-out repository itself with a tiny budget and asserts the report artifact exists:
+
+```yaml
+name: Action smoke test
+on: workflow_dispatch
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - id: distill
+        uses: imMamdouhaboammar/distill-anything@main
+        with:
+          max-budget: "2"
+          openai-api-key: ${{ secrets.OPENAI_API_KEY }}
+      - run: test -f "${{ steps.distill.outputs.report-path }}"
+```
+
+Notes: `open-pr` needs `contents: write` and `pull-requests: write` permissions. Cache `~/.codex` with `actions/cache` if you want to skip Codex re-authentication between runs.
+
+---
+
 ## Architecture
 
 ```text
