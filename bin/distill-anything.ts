@@ -5,6 +5,8 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { CommanderError } from "commander";
 import { ZodError } from "zod";
+import { runGuardPreview } from "../src/guards/preview";
+import { runLocalTelemetry } from "../src/telemetry/local";
 import { parseCliArgs, type CliOptions } from "../src/cli/args";
 import { Reporter } from "../src/cli/reporter";
 import { resolveConfigRecovery, resolveNonTtyDefaults, runInteractiveSetup } from "../src/cli/setup";
@@ -571,6 +573,7 @@ function writeMergedArtifacts(
     patternsDropped: merged.droppedPatterns,
     ...(merged.mergeTensions.length > 0 ? { mergeTensions: merged.mergeTensions } : {}),
     noveltyGateSkipped: true,
+    routingIndex: merged.routingIndex,
     mergedFrom: merged.loadedSkills.map((s) => ({
       skillSlug: s.report.profile.skillSlug,
       repoName: s.report.profile.repoName,
@@ -773,6 +776,7 @@ function writeDistillReport(params: {
   gitHistory?: GitHistoryReport;
   battleScars?: BattleScar[];
   graveyardScannedDepth?: number;
+  routingIndex?: DistillReport["routingIndex"];
 }): DistillReport {
   const report: DistillReport = {
     version: "1.0",
@@ -817,6 +821,9 @@ function writeDistillReport(params: {
   }
   if (params.evalRepairs && params.evalRepairs.length > 0) {
     report.evalRepairs = params.evalRepairs;
+  }
+  if (params.routingIndex) {
+    report.routingIndex = params.routingIndex;
   }
   if (params.mined.clusters) {
     report.clusters = params.mined.clusters;
@@ -985,6 +992,7 @@ function renderSkillFiles(params: {
   files: Array<{ filename: string; markdown: string }>;
   skillMd: string;
   skillIndexTokens: number;
+  routingIndex: NonNullable<DistillReport["routingIndex"]>;
   partialOverlapPatterns: DistillReport["partialOverlapPatterns"];
 } {
   const files = params.kept.map((vp, idx) => ({
@@ -992,7 +1000,7 @@ function renderSkillFiles(params: {
     markdown: renderPatternFile(vp, params.profile.primaryLanguage).markdown,
   }));
 
-  const { markdown: skillMd, tokenCount: skillIndexTokens } = renderSkillIndex({
+  const { markdown: skillMd, tokenCount: skillIndexTokens, routingIndex } = renderSkillIndex({
     profile: params.profile,
     operatingConstraints: params.mined.operatingConstraints,
     patterns: params.kept,
@@ -1012,7 +1020,7 @@ function renderSkillFiles(params: {
       note: "Partial Baseline Overlap (3/5) — retained under min-novelty=3; verify value against your target model",
     }));
 
-  return { files, skillMd, skillIndexTokens, partialOverlapPatterns };
+  return { files, skillMd, skillIndexTokens, routingIndex, partialOverlapPatterns };
 }
 
 function compileAndWriteSkill(params: {
@@ -1033,7 +1041,7 @@ function compileAndWriteSkill(params: {
   battleScars?: BattleScar[];
   graveyardScannedDepth?: number;
 }): DistillReport {
-  const { files, skillMd, skillIndexTokens, partialOverlapPatterns } = renderSkillFiles(params);
+  const { files, skillMd, skillIndexTokens, routingIndex, partialOverlapPatterns } = renderSkillFiles(params);
 
   return writeCompiledArtifact({
     skillDir: params.outSkillDir,
@@ -1057,6 +1065,7 @@ function compileAndWriteSkill(params: {
         ...(params.breakageProofSkipped !== undefined ? { breakageProofSkipped: params.breakageProofSkipped } : {}),
         evalGate: params.evalGate,
         evalRepairs: params.evalRepairs,
+        routingIndex,
         ...(params.signalBudgets ? { signalBudgets: params.signalBudgets } : {}),
         ...(params.gitHistory ? { gitHistory: params.gitHistory } : {}),
         ...(params.battleScars ? { battleScars: params.battleScars } : {}),
@@ -1218,7 +1227,7 @@ async function handleDistillMode(
           if (finalKept.length > 0) {
             const survivors = new Set(finalKept.map(({ pattern }) => pattern.id));
             const retest = await runStagedEvalGate({
-              ...stageEval, kept: finalKept, suite: { ...suite, tasks: suite.tasks.filter((task) => survivors.has(task.id)) },
+              ...stageEval, kept: finalKept, suite: { ...suite, tasks: suite.tasks.filter((task) => survivors.has(task.patternId ?? task.id)) },
             });
             if (!retest) throw new Error("Strict eval could not verify the revised skill.");
             evalGateReport = { ...outcome.report, survivorRetest: retest.report.results };
@@ -1321,6 +1330,21 @@ async function handleDistillMode(
 }
 
 async function main(): Promise<number> {
+
+  if (process.argv[2] === "guard-preview") {
+    if (process.argv[3] === "--help") {
+      console.log('Usage: distill-anything guard-preview < examples.json');
+      return 0;
+    }
+    if (process.argv.length !== 3) return 2;
+    try { return await runGuardPreview(); }
+    catch { console.error("[error] Guard preview requires bounded JSON syntax examples."); return 2; }
+  }
+  if (process.argv[2] === "telemetry") {
+    try { return runLocalTelemetry(process.argv.slice(3)); }
+    catch { console.error("[error] Local telemetry could not complete. Check arguments and private log permissions."); return 2; }
+  }
+
   let options: CliOptions;
   try {
     options = parseCliArgs(process.argv);

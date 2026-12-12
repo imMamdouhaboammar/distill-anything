@@ -7,6 +7,7 @@ import { EscalationDetailSchema, NoveltyDetailSchema, NoveltyJudgeOutputSchema, 
 import { RepoProfileSchema } from "./repo-profile";
 import { BattleScarSchema } from "./signal-bundle";
 import { CorridorViaSchema } from "./signal-bundle";
+import { RoutingIndexSchema } from "./routing";
 
 export const StageCostSchema = z.object({
   stage: z.enum(["miner", "miner_drilldown", "semantic_grounder", "doc_claims", "doc_conflict", "novelty_baseline", "novelty_adversary", "novelty_judge", "novelty_hint", "breakage_prover", "injection_scan", "eval_repair", "merge_synthesizer", "merge_tensions", "incremental_updater"]),
@@ -36,6 +37,8 @@ export const EvalGateResultSchema = z.object({
   treatmentScore: z.number().int().min(1).max(5),
   controlScore: z.number().int().min(1).max(5),
   verdict: z.enum(["win", "tie", "lose"]),
+  negativePassed: z.boolean().optional(),
+  negativeReason: z.string().optional(),
 });
 
 /** Per-pattern A/B eval evidence recorded when the eval gate ran (--eval-gate). */
@@ -239,6 +242,7 @@ export const DistillReportSchema = z.object({
   /** Checked doc claims the code evidence could not settle. */
   docClaimsUnverifiable: z.number().int().nonnegative().optional(),
   docConflictsSkippedForBudget: z.literal(true).optional(),
+  routingIndex: RoutingIndexSchema.optional(),
   evalGate: EvalGateReportSchema.optional(),
   evalRepairs: z.array(EvalRepairRecordSchema).optional(),
   clusters: z.array(ClusterCoverageSchema).optional(),

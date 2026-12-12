@@ -35,6 +35,13 @@ import {
 } from "./tensions";
 import { PatternCategorySchema, MaturityTagSchema, findDuplicatePatternIds } from "../../schemas/pattern";
 import type { RepoProfile } from "../../schemas/repo-profile";
+import type { RoutingIndex } from "../../schemas/routing";
+import {
+  buildRoutingIndex,
+  formatAntiTriggerSummary,
+  selectAntiTriggerEntries,
+  type RouteAwayPatternInput,
+} from "../05-compiler/route-away";
 
 const SKILL_INDEX_HARD_CAP = 1200;
 const PATTERN_HARD_CAP = 900;
@@ -521,19 +528,27 @@ function limitWords(text: string, maxWords: number): string {
   return `${words.slice(0, maxWords).join(" ")}…`;
 }
 
+function yamlScalar(value: string): string {
+  return JSON.stringify(value);
+}
+
 function buildMergedSkillMd(params: {
   outputSlug: string;
   loadedSkills: LoadedSkill[];
   operatingConstraints: string[];
   patterns: CompiledMergedPattern[];
+  routingIndex: RoutingIndex;
   groundingMode: GroundingMode;
   tensions?: ValidatedMergeTension[];
   maxCellWords?: number;
   includeQuickRules: boolean;
   quickRulesLimit?: number;
+  antiTriggerClauseLimit?: number;
+  antiTriggerClauseWords?: number;
 }): string {
-  const { outputSlug, loadedSkills, operatingConstraints, patterns, groundingMode, tensions, maxCellWords, includeQuickRules, quickRulesLimit } =
+  const { outputSlug, loadedSkills, operatingConstraints, patterns, routingIndex, groundingMode, tensions, maxCellWords, includeQuickRules, quickRulesLimit } =
     params;
+  const routeByPatternId = new Map(routingIndex.patterns.map((pattern) => [pattern.patternId, pattern.routes[0]]));
 
   const sourceList = loadedSkills
     .map((s) => {
@@ -550,8 +565,8 @@ function buildMergedSkillMd(params: {
 
   const lines: string[] = [
     "---",
-    `name: ${outputSlug}`,
-    `description: Unified cross-repo engineering playbook synthesized from ${loadedSkills.length} repositories (${topCategories || "systems"}).`,
+    `name: ${yamlScalar(outputSlug)}`,
+    `description: ${yamlScalar(`Unified cross-repo engineering playbook synthesized from ${loadedSkills.length} repositories (${topCategories || "systems"}).`)}`,
     "---",
     "",
     `# ${outputSlug} — Cross-Repo Engineering Playbook`,
@@ -562,8 +577,10 @@ function buildMergedSkillMd(params: {
       ? ["- **Evidence**: `ungrounded_notes` (snippets not verified against disk)"]
       : []),
     `- **Operating Context**: ${operatingConstraints.join("; ")}`,
+    "- **Routing Index**: `distill-report.json#routingIndex`",
     "",
     "## Pattern Decision Table (Grouped by Category)",
+    "Load a pattern only when its trigger matches and no anti-trigger applies. Instead Use lists candidates, not instructions. Check each candidate’s own trigger and exclusions before applying it.",
   ];
 
   // Group patterns by category cleanly
@@ -576,8 +593,8 @@ function buildMergedSkillMd(params: {
 
   for (const [category, group] of byCategory.entries()) {
     lines.push("", `### \`${category}\``, "");
-    lines.push("| Pattern | Load When (Trigger) | Skip When (Anti-Trigger) | Reference |");
-    lines.push("| :--- | :--- | :--- | :--- |");
+    lines.push("| Pattern | Load When (Trigger) | Skip When (Anti-Trigger) | Instead Use | Reference |");
+    lines.push("| :--- | :--- | :--- | :--- | :--- |");
     for (const p of group) {
       const trigger = maxCellWords
         ? limitWords(p.plan.whenToApply[0] ?? "", maxCellWords)
@@ -585,8 +602,13 @@ function buildMergedSkillMd(params: {
       const anti = maxCellWords
         ? limitWords(p.plan.antiTriggers[0] ?? "", maxCellWords)
         : (p.plan.antiTriggers[0] ?? "").replace(/\|/g, "/").replace(/\s+/g, " ").trim();
+      const title = p.plan.title.replace(/\|/g, "/").replace(/\s+/g, " ").trim();
+      const route = routeByPatternId.get(p.plan.id);
+      const insteadUse = route?.insteadUsePatternId && route.insteadUseReference
+        ? `[${(route.insteadUseTitle ?? route.insteadUsePatternId).replace(/\|/g, "/").replace(/\s+/g, " ").trim()}](${route.insteadUseReference})`
+        : "—";
       lines.push(
-        `| ${p.plan.title} | ${trigger} | ${anti} | [\`${p.filename}\`](references/patterns/${p.filename}) |`,
+        `| ${title} | ${trigger} | ${anti} | ${insteadUse} | [\`${p.filename}\`](references/patterns/${p.filename}) |`,
       );
     }
   }
@@ -636,6 +658,7 @@ export function compileMergedPlaybook(params: {
   skillMd: string;
   skillIndexTokens: number;
   groundingMode: GroundingMode;
+  routingIndex: RoutingIndex;
 } {
   const groundingMode = resolveMergedGroundingMode(params.loadedSkills);
   const duplicatePlanIds = findDuplicatePatternIds(params.synthesis.mergedPatterns.map((p) => p.id));
@@ -746,12 +769,22 @@ export function compileMergedPlaybook(params: {
   const keptTensions = (params.tensions ?? []).filter(
     (t) => compiledIds.has(t.patternA) && compiledIds.has(t.patternB),
   );
+  const routeInputs: RouteAwayPatternInput[] = compiledPatterns.map((p) => ({
+    id: p.plan.id,
+    title: p.plan.title,
+    category: p.plan.category,
+    whenToApply: p.plan.whenToApply,
+    antiTriggers: p.plan.antiTriggers,
+    reference: `references/patterns/${p.filename}`,
+  }));
+  const routingIndex = buildRoutingIndex(routeInputs);
 
   let skillMd = buildMergedSkillMd({
     outputSlug: params.outputSlug,
     loadedSkills: params.loadedSkills,
     operatingConstraints: params.synthesis.operatingConstraints,
     patterns: compiledPatterns,
+    routingIndex,
     groundingMode,
     tensions: keptTensions,
     includeQuickRules: true,
@@ -763,6 +796,7 @@ export function compileMergedPlaybook(params: {
       loadedSkills: params.loadedSkills,
       operatingConstraints: params.synthesis.operatingConstraints,
       patterns: compiledPatterns,
+      routingIndex,
       groundingMode,
       tensions: keptTensions,
       maxCellWords: 16,
@@ -777,6 +811,7 @@ export function compileMergedPlaybook(params: {
         loadedSkills: params.loadedSkills,
         operatingConstraints: params.synthesis.operatingConstraints,
         patterns: compiledPatterns,
+        routingIndex,
         groundingMode,
         tensions: keptTensions,
         maxCellWords: 14,
@@ -794,10 +829,46 @@ export function compileMergedPlaybook(params: {
         loadedSkills: params.loadedSkills,
         operatingConstraints: params.synthesis.operatingConstraints,
         patterns: compiledPatterns,
+        routingIndex,
         groundingMode,
         tensions: keptTensions,
         maxCellWords: words,
         includeQuickRules: false,
+      });
+      if (countTokens(skillMd) <= SKILL_INDEX_HARD_CAP) break;
+    }
+  }
+
+  if (countTokens(skillMd) > SKILL_INDEX_HARD_CAP) {
+    for (const antiWords of [12, 8]) {
+      skillMd = buildMergedSkillMd({
+        outputSlug: params.outputSlug,
+        loadedSkills: params.loadedSkills,
+        operatingConstraints: params.synthesis.operatingConstraints,
+        patterns: compiledPatterns,
+        routingIndex,
+        groundingMode,
+        maxCellWords: 6,
+        includeQuickRules: false,
+        antiTriggerClauseWords: antiWords,
+      });
+      if (countTokens(skillMd) <= SKILL_INDEX_HARD_CAP) break;
+    }
+  }
+
+  if (countTokens(skillMd) > SKILL_INDEX_HARD_CAP) {
+    for (const clauseLimit of [3, 1]) {
+      skillMd = buildMergedSkillMd({
+        outputSlug: params.outputSlug,
+        loadedSkills: params.loadedSkills,
+        operatingConstraints: params.synthesis.operatingConstraints,
+        patterns: compiledPatterns,
+        routingIndex,
+        groundingMode,
+        maxCellWords: 6,
+        includeQuickRules: false,
+        antiTriggerClauseWords: 8,
+        antiTriggerClauseLimit: clauseLimit,
       });
       if (countTokens(skillMd) <= SKILL_INDEX_HARD_CAP) break;
     }
@@ -810,6 +881,7 @@ export function compileMergedPlaybook(params: {
     skillMd,
     skillIndexTokens: countTokens(skillMd),
     groundingMode,
+    routingIndex,
   };
 }
 

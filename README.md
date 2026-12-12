@@ -565,3 +565,20 @@ and a small hint. Those results are model judgments, not proof of reproduction.
 All retained tiers keep canonical pattern files and complete anti-triggers.
 AST shape similarity is measured separately where inexpensive; it is advice to
 the novelty judge, never a reason to discard a pattern by itself.
+
+### Local usage notes
+
+Use `distill-anything telemetry record <skill> <commit-sha> <pattern> <applied|ignored>`
+to explicitly record a local observation, and `distill-anything telemetry stats`
+to view counts for each revision. Compilation and MCP do not collect telemetry.
+No task text, source path, secrets, or automatic recommendations are stored or sent.
+
+### Preview a structural guard
+
+Pipe JSON into `distill-anything guard-preview` with `language`, `node`,
+optional direct `parent` node kind, `violationExample`, and at least one
+string in `acceptedExamples`. For example, a TypeScript rule can flag
+`throw_statement` only inside a `statement_block`. The command checks the
+supplied syntax samples and emits a predicate-free query only when the violation
+matches and all accepted samples parse and do not. It does not generate or
+install hooks, run supplied code, write files, or claim repository-wide coverage.

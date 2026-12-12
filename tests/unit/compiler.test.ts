@@ -103,7 +103,7 @@ describe("Skill Compiler decision table title escaping", () => {
   }
 
   function cellCount(row: string): number {
-    // A well-formed 5-column row "| a | b | c | d | e |" splits into 7 parts.
+    // A well-formed 6-column row "| a | b | c | d | e | f |" splits into 8 parts.
     return row.split("|").length - 2;
   }
 
@@ -115,21 +115,21 @@ describe("Skill Compiler decision table title escaping", () => {
     }).markdown;
   }
 
-  it("keeps exactly five cells when the title contains a pipe", () => {
+  it("keeps exactly six cells when the title contains a pipe", () => {
     const row = decisionTableRow(renderWithTitle("Cache A | B Strategy"));
-    expect(cellCount(row)).toBe(5);
+    expect(cellCount(row)).toBe(6);
   });
 
   it("keeps the row intact when the title contains a newline", () => {
     const row = decisionTableRow(renderWithTitle("Cache A\nB Strategy"));
-    expect(cellCount(row)).toBe(5);
+    expect(cellCount(row)).toBe(6);
     expect(row).toContain("Cache A B Strategy");
   });
 
   it("renders a normal title unchanged", () => {
     const row = decisionTableRow(renderWithTitle("Plain Cache Strategy"));
     expect(row).toContain("| Plain Cache Strategy |");
-    expect(cellCount(row)).toBe(5);
+    expect(cellCount(row)).toBe(6);
   });
 });
 
