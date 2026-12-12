@@ -233,6 +233,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
         budget,
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(outcome.status).toBe("up_to_date");
@@ -280,6 +281,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
         budget,
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(outcome.status).toBe("docs_only");
@@ -379,6 +381,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
         budget,
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(applied.promoted).toBe(1);
@@ -435,6 +438,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
         budget,
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(applied.promoted).toBe(2);
@@ -577,6 +581,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
         budget,
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(outcome.status).toBe("fallback_to_full");
@@ -729,6 +734,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
         budget,
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(applied.promoted).toBe(0);
@@ -792,6 +798,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
         budget,
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(applied.promoted).toBe(0);
@@ -839,6 +846,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
         budget,
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(applied.added).toBe(0);
@@ -899,6 +907,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
         budget,
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(applied.deprecated).toBe(1);
@@ -951,6 +960,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
         budget,
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(applied.added).toBe(1);
@@ -995,6 +1005,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
         budget,
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(outcome.status).toBe("baseline_mismatch");
@@ -1037,6 +1048,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
         budget,
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(outcome.status).toBe("baseline_mismatch");
@@ -1080,6 +1092,7 @@ describe("Phase 3: Incremental Repository Updates (--update)", () => {
         budget,
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(outcome.status).toBe("up_to_date");
@@ -1178,6 +1191,7 @@ describe("semantic config and manifests count as source changes", () => {
         budget,
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(outcome.status).toBe("docs_only");
@@ -1235,6 +1249,7 @@ describe("incremental decision validation (issue #80)", () => {
           budget,
           minNovelty: 4,
           skipNovelty: true,
+        noGuards: true,
         }),
       ).rejects.toThrow(messagePattern);
 
@@ -1320,6 +1335,7 @@ describe("corrupted prior report recovery", () => {
       budget: new BudgetLedger(1.0),
       minNovelty: 4,
       skipNovelty: true,
+    noGuards: true,
     };
   }
 
@@ -1495,6 +1511,7 @@ x
             budget: new BudgetLedger(1.0),
             minNovelty: 4,
             skipNovelty: true,
+          noGuards: true,
           });
         } catch (err) {
           caught = err instanceof Error ? err : new Error(String(err));
@@ -1532,6 +1549,7 @@ x
         budget: new BudgetLedger(1.0),
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(applied.report.patternsKept).toBe(2);
@@ -1653,6 +1671,7 @@ describe("incremental rebuild preserves verified metadata (issue #71)", () => {
         budget,
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(applied.added).toBe(1);
@@ -1731,6 +1750,7 @@ describe("incremental rebuild preserves verified metadata (issue #71)", () => {
         budget,
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(applied.deprecated).toBe(1);
@@ -1765,6 +1785,7 @@ test("uses report rules by ID even when the old decision index omitted quick rul
       budget: new BudgetLedger(1),
       minNovelty: 4,
       skipNovelty: true,
+    noGuards: true,
     });
     const index = readFileSync(join(skillDir, "SKILL.md"), "utf8");
     expect(index).toContain(PRIOR_CACHE_RULE);

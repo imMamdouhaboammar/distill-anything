@@ -171,6 +171,7 @@ describe("dirty worktree provenance (issue #63)", () => {
         budget: new BudgetLedger(1.0),
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(outcome.status).toBe("unsafe_worktree");

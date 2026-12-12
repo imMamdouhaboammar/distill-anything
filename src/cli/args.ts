@@ -33,6 +33,7 @@ const SharedOptionsShape = {
   thoroughNovelty: z.boolean().default(false),
   noSemanticGrounding: z.boolean().default(false),
   noBreakageProof: z.boolean().default(false),
+  noGuards: z.boolean().default(false),
   noGit: z.boolean().default(false),
   publish: z.boolean().optional(),
   publishRepo: z.string().min(1).optional(),
@@ -153,6 +154,7 @@ export const CliMergeOptionsSchema = z.object({
   modelExplicit: z.boolean().default(false),
   reasoning: ReasoningEffortSchema.optional(),
   maxBudget: z.coerce.number().positive().default(10.0),
+  noGuards: z.boolean().default(false),
   publish: z.boolean().optional(),
   publishRepo: z.string().min(1).optional(),
   discuss: z.boolean().optional(),
@@ -270,6 +272,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--model <id>", "Model for cross-repo synthesis (default: codex:<saved-model>)")
     .option("--reasoning <effort>", "Override Codex thinking effort (low|medium|high|xhigh|max|ultra)")
     .option("--max-budget <usd>", "Hard USD cap", "10.00")
+    .option("--no-guards", "Skip executable guard generation for merged patterns")
     .option("--publish", "Publish unified skill to the configured awesome repo (default: enabled)")
     .option("--no-publish", "Skip publishing the unified skill")
     .option("--publish-repo <repo>", "Override awesome repository (owner/repo or Git URL)")
@@ -294,6 +297,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
         modelExplicit,
         reasoning: opts.reasoning,
         maxBudget: opts.maxBudget,
+        noGuards: opts.guards === false,
         json: Boolean(opts.json),
       };
       if (publishExplicit) rawOpts.publish = Boolean(opts.publish);
@@ -379,6 +383,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--no-semantic-grounding", "Skip semantic verification of patterns against their cited code")
     .option("--no-breakage-proof", "Skip the counterfactual breakage proof for novelty-passing patterns")
     .option("--no-test-mining", "Skip the test-evidence mining pass over edge-case tests")
+    .option("--no-guards", "Skip executable guard generation")
     .option("--no-git", "Skip git metadata resolution")
     .option("--publish", "Publish compiled skill to the configured awesome repo (default: enabled)")
     .option("--no-publish", "Skip publishing the compiled skill")
@@ -418,6 +423,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
         noSemanticGrounding: opts.semanticGrounding === false,
         noBreakageProof: opts.breakageProof === false,
         testMining: opts.testMining !== false,
+        noGuards: opts.guards === false,
         noGit: opts.git === false,
         json: Boolean(opts.json),
       };
@@ -452,6 +458,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--eval-gate [mode]", "Run the A/B eval gate over kept patterns: report (default when bare) records model-graded results on whole-skill tasks; strict drops failures and retests survivors")
     .option("--no-semantic-grounding", "Skip semantic verification of patterns against their cited code")
     .option("--no-breakage-proof", "Skip the counterfactual breakage proof for novelty-passing patterns")
+    .option("--no-guards", "Skip executable guard generation")
     .option("--dry-run", "Run Stages 1 & 2 only; print SignalBundle stats and estimated USD cost", false)
     .option("--update", "Incrementally update an existing skill directory from git delta since lastCommitSha", false)
     .option("--no-git", "Skip git history mining for repositories without commit logs")
@@ -495,6 +502,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
         thoroughNovelty: Boolean(opts.thoroughNovelty),
         noSemanticGrounding: opts.semanticGrounding === false,
         noBreakageProof: opts.breakageProof === false,
+        noGuards: opts.guards === false,
         dryRun: Boolean(opts.dryRun),
         update: Boolean(opts.update),
         noGit: opts.git === false,

@@ -114,6 +114,7 @@ async function applyDeprecation(outDir: string, slug: string, report: DistillRep
     budget: new BudgetLedger(1.0),
     minNovelty: 4,
     skipNovelty: true,
+  noGuards: true,
   });
 }
 

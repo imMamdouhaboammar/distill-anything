@@ -193,6 +193,7 @@ describe("skipped novelty audits are explicit, never fabricated scores", () => {
         budget: new BudgetLedger(1.0),
         minNovelty: 4,
         skipNovelty: true,
+      noGuards: true,
       });
 
       expect(applied.added).toBe(1);
@@ -246,6 +247,7 @@ describe("skipped novelty audits are explicit, never fabricated scores", () => {
         budget: new BudgetLedger(1.0),
         minNovelty: 4,
         skipNovelty: false,
+      noGuards: true,
       });
 
       expect(applied.promoted).toBe(1);
@@ -336,6 +338,7 @@ test("an incremental rebuild removes ambiguous numeric scores from an old skip-r
       budget: new BudgetLedger(0),
       minNovelty: 4,
       skipNovelty: false,
+    noGuards: true,
     });
     expect(applied.report.noveltyGateSkipped).toBe(true);
     const pattern = readFileSync(join(skillDir, "references", "patterns", "01-old.md"), "utf8");

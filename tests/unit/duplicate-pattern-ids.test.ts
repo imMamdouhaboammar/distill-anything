@@ -272,6 +272,7 @@ describe("duplicate pattern IDs are rejected before indexing or applying decisio
           budget: new BudgetLedger(1.0),
           minNovelty: 4,
           skipNovelty: true,
+          noGuards: true,
         }),
       ).rejects.toThrow(/duplicate pattern id/i);
 
@@ -306,6 +307,7 @@ describe("duplicate pattern IDs are rejected before indexing or applying decisio
           budget: new BudgetLedger(1.0),
           minNovelty: 4,
           skipNovelty: true,
+          noGuards: true,
         }),
       ).rejects.toThrow(/duplicate pattern id/i);
 
@@ -345,6 +347,7 @@ describe("duplicate pattern IDs are rejected before indexing or applying decisio
           budget: new BudgetLedger(1.0),
           minNovelty: 4,
           skipNovelty: true,
+          noGuards: true,
         }),
       ).rejects.toThrow(/duplicate promotion decision/i);
     } finally {

@@ -1,11 +1,12 @@
 import { z } from "zod";
 import { PatternEvolutionEntrySchema, PatternEvolutionSchema, type PatternEvolutionEntry } from "./git-evolution";
 import { BreakageCaseSchema } from "./breakage-proof";
+import { GuardsReportSchema } from "./guard";
 import { EscalationDetailSchema, NoveltyDetailSchema, NoveltyJudgeOutputSchema, StructuralPrefilterSchema, type VerifiedPattern } from "./novelty";
 import { RepoProfileSchema } from "./repo-profile";
 
 export const StageCostSchema = z.object({
-  stage: z.enum(["miner", "miner_drilldown", "semantic_grounder", "novelty_baseline", "novelty_adversary", "novelty_judge", "novelty_hint", "breakage_prover", "injection_scan", "merge_synthesizer", "incremental_updater"]),
+  stage: z.enum(["miner", "miner_drilldown", "semantic_grounder", "novelty_baseline", "novelty_adversary", "novelty_judge", "novelty_hint", "breakage_prover", "injection_scan", "merge_synthesizer", "incremental_updater", "guard_gen"]),
   model: z.string(),
   inputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
@@ -177,6 +178,7 @@ export const DistillReportSchema = z.object({
   /** Cited-file git evolution evidence per kept pattern, when history was available. */
   patternEvolution: z.array(PatternEvolutionEntrySchema).optional(),
   evalGate: EvalGateReportSchema.optional(),
+  guards: GuardsReportSchema.optional(),
   clusters: z.array(ClusterCoverageSchema).optional(),
   evidenceCounts: EvidenceCountsSchema.optional(),
   testMiningSkippedForBudget: z.literal(true).optional(),
