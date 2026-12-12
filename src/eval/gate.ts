@@ -11,6 +11,15 @@ export type EvalGateMode = z.infer<typeof EvalGateModeSchema>;
 export interface EvalGateOutcome {
   report: EvalGateReport;
   loserIds: string[];
+  /** Per-task judge detail (reasoning + treatment excerpt); feeds eval repair, not persisted. */
+  details: Array<{
+    taskId: string;
+    treatmentScore: number;
+    controlScore: number;
+    treatmentPassed: boolean;
+    reasoning: string;
+    treatmentExcerpt: string;
+  }>;
 }
 
 interface EvalGateParams {
@@ -95,6 +104,14 @@ export async function runEvalGate(params: EvalGateParams): Promise<EvalGateOutco
   return {
     report: { mode: params.mode, results },
     loserIds: results.filter((r) => r.verdict === "lose").map((r) => r.patternId),
+    details: result.details.map((detail) => ({
+      taskId: detail.taskId,
+      treatmentScore: detail.treatmentScore,
+      controlScore: detail.controlScore,
+      treatmentPassed: detail.treatmentPassed,
+      reasoning: detail.reasoning,
+      treatmentExcerpt: detail.treatmentExcerpt,
+    })),
   };
 }
 

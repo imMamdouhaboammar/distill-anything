@@ -22,6 +22,7 @@ import noveltyJudge from "../../prompts/novelty-judge.md" with { type: "text" };
 import breakageProver from "../../prompts/breakage-prover.md" with { type: "text" };
 import noveltyHint from "../../prompts/novelty-hint.md" with { type: "text" };
 import noveltyHintJudge from "../../prompts/novelty-hint-judge.md" with { type: "text" };
+import evalRepair from "../../prompts/eval-repair.md" with { type: "text" };
 import semanticGrounderSystem from "../../prompts/semantic-grounder-system.md" with { type: "text" };
 import semanticGrounderUser from "../../prompts/semantic-grounder-user.md" with { type: "text" };
 
@@ -51,6 +52,7 @@ export const EMBEDDED_PROMPTS: Record<string, string> = {
   "breakage-prover.md": breakageProver,
   "novelty-hint.md": noveltyHint,
   "novelty-hint-judge.md": noveltyHintJudge,
+  "eval-repair.md": evalRepair,
   "semantic-grounder-system.md": semanticGrounderSystem,
   "semantic-grounder-user.md": semanticGrounderUser,
 };

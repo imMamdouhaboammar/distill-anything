@@ -30,6 +30,7 @@ const SharedOptionsShape = {
   skipNovelty: z.boolean().default(false),
   evalGate: EvalGateModeSchema.default("off"),
   constraintProbe: z.boolean().default(false),
+  evalRepair: z.boolean().default(false),
   thoroughNovelty: z.boolean().default(false),
   noSemanticGrounding: z.boolean().default(false),
   noBreakageProof: z.boolean().default(false),
@@ -89,6 +90,13 @@ export const CliRepoOptionsSchema = z
         message: "--eval-gate requires a full distillation, without --update or --dry-run.",
       });
     }
+    if (val.evalRepair && val.evalGate === "off") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["evalRepair"],
+        message: "--eval-repair requires --eval-gate report or strict.",
+      });
+    }
     if (val.clustered && (val.update || val.dryRun)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -139,6 +147,13 @@ export const CliFromFindingsOptionsSchema = z
         code: z.ZodIssueCode.custom,
         message: "Either --repo <local-path-or-url> or --allow-ungrounded is required for from-findings.",
         path: ["repo"],
+      });
+    }
+    if (val.evalRepair && val.evalGate === "off") {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["evalRepair"],
+        message: "--eval-repair requires --eval-gate report or strict.",
       });
     }
   });
@@ -376,6 +391,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--skip-novelty", "Bypass Stage 4 (marks output unverified)", false)
     .option("--constraint-probe", "Experimental: test recall with matched constraints and a small hint (requires --thorough-novelty)")
     .option("--eval-gate [mode]", "Run the A/B eval gate over kept patterns: report (default when bare) records model-graded results on whole-skill tasks; strict drops failures and retests survivors")
+    .option("--eval-repair", "Repair eval-gate failures by rewriting pattern wording and re-evaluating (bounded rounds; requires --eval-gate)", false)
     .option("--no-semantic-grounding", "Skip semantic verification of patterns against their cited code")
     .option("--no-breakage-proof", "Skip the counterfactual breakage proof for novelty-passing patterns")
     .option("--no-test-mining", "Skip the test-evidence mining pass over edge-case tests")
@@ -414,6 +430,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
         skipNovelty: Boolean(opts.skipNovelty),
         evalGate: normalizeEvalGate(opts.evalGate),
         constraintProbe: Boolean(opts.constraintProbe),
+        evalRepair: Boolean(opts.evalRepair),
         thoroughNovelty: Boolean(opts.thoroughNovelty),
         noSemanticGrounding: opts.semanticGrounding === false,
         noBreakageProof: opts.breakageProof === false,
@@ -450,6 +467,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--skip-novelty", "Bypass Stage 4 (marks output unverified)", false)
     .option("--constraint-probe", "Experimental: test recall with matched constraints and a small hint (requires --thorough-novelty)")
     .option("--eval-gate [mode]", "Run the A/B eval gate over kept patterns: report (default when bare) records model-graded results on whole-skill tasks; strict drops failures and retests survivors")
+    .option("--eval-repair", "Repair eval-gate failures by rewriting pattern wording and re-evaluating (bounded rounds; requires --eval-gate)", false)
     .option("--no-semantic-grounding", "Skip semantic verification of patterns against their cited code")
     .option("--no-breakage-proof", "Skip the counterfactual breakage proof for novelty-passing patterns")
     .option("--dry-run", "Run Stages 1 & 2 only; print SignalBundle stats and estimated USD cost", false)
@@ -492,6 +510,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
         skipNovelty: Boolean(opts.skipNovelty),
         evalGate: normalizeEvalGate(opts.evalGate),
         constraintProbe: Boolean(opts.constraintProbe),
+        evalRepair: Boolean(opts.evalRepair),
         thoroughNovelty: Boolean(opts.thoroughNovelty),
         noSemanticGrounding: opts.semanticGrounding === false,
         noBreakageProof: opts.breakageProof === false,

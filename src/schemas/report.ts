@@ -1,11 +1,12 @@
 import { z } from "zod";
+import { PatternWordingSchema } from "./eval-repair";
 import { PatternEvolutionEntrySchema, PatternEvolutionSchema, type PatternEvolutionEntry } from "./git-evolution";
 import { BreakageCaseSchema } from "./breakage-proof";
 import { EscalationDetailSchema, NoveltyDetailSchema, NoveltyJudgeOutputSchema, StructuralPrefilterSchema, type VerifiedPattern } from "./novelty";
 import { RepoProfileSchema } from "./repo-profile";
 
 export const StageCostSchema = z.object({
-  stage: z.enum(["miner", "miner_drilldown", "semantic_grounder", "novelty_baseline", "novelty_adversary", "novelty_judge", "novelty_hint", "breakage_prover", "injection_scan", "merge_synthesizer", "incremental_updater"]),
+  stage: z.enum(["miner", "miner_drilldown", "semantic_grounder", "novelty_baseline", "novelty_adversary", "novelty_judge", "novelty_hint", "breakage_prover", "injection_scan", "eval_repair", "merge_synthesizer", "incremental_updater"]),
   model: z.string(),
   inputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
@@ -39,6 +40,22 @@ export const EvalGateReportSchema = z.object({
   mode: z.enum(["report", "strict"]),
   results: z.array(EvalGateResultSchema),
   survivorRetest: z.array(EvalGateResultSchema).optional(),
+});
+
+/**
+ * One eval-repair attempt record (--eval-repair): the bounded feedback loop
+ * that rewrites a losing pattern's trigger/anti-trigger/rule wording and
+ * re-evaluates. `before` is the wording at loop entry; `after` is the last
+ * attempted rewrite (the shipped wording when outcome is "repaired").
+ */
+export const EvalRepairRecordSchema = z.object({
+  patternId: z.string(),
+  rounds: z.number().int().min(1).max(2),
+  outcome: z.enum(["repaired", "unrepairable", "rejected_regression", "rejected_grounding", "rejected_token_cap"]),
+  failingTasks: z.array(z.string()),
+  reason: z.string().optional(),
+  before: PatternWordingSchema.optional(),
+  after: PatternWordingSchema.optional(),
 });
 
 export const PartialOverlapPatternLogSchema = z.object({
@@ -177,6 +194,7 @@ export const DistillReportSchema = z.object({
   /** Cited-file git evolution evidence per kept pattern, when history was available. */
   patternEvolution: z.array(PatternEvolutionEntrySchema).optional(),
   evalGate: EvalGateReportSchema.optional(),
+  evalRepairs: z.array(EvalRepairRecordSchema).optional(),
   clusters: z.array(ClusterCoverageSchema).optional(),
   evidenceCounts: EvidenceCountsSchema.optional(),
   testMiningSkippedForBudget: z.literal(true).optional(),
@@ -194,6 +212,7 @@ export const DistillReportSchema = z.object({
 export type GroundingMode = z.infer<typeof GroundingModeSchema>;
 export type EvalGateResult = z.infer<typeof EvalGateResultSchema>;
 export type EvalGateReport = z.infer<typeof EvalGateReportSchema>;
+export type EvalRepairRecord = z.infer<typeof EvalRepairRecordSchema>;
 export type SignalBudgetsReport = z.infer<typeof SignalBudgetsReportSchema>;
 export type ClusterGapPass = z.infer<typeof ClusterGapPassSchema>;
 export type ClusterCoverage = z.infer<typeof ClusterCoverageSchema>;
