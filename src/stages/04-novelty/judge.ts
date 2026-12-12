@@ -3,7 +3,9 @@ import type { PatternEvolution } from "../../schemas/git-evolution";
 import type { BreakageCase } from "../../schemas/breakage-proof";
 import {
   NoveltyAdversaryOutputSchema,
+  NoveltyHintOutputSchema,
   NoveltyJudgeOutputSchema,
+  type EscalationDetail,
   type NoveltyDetail,
   type NoveltyJudgeOutput,
   type VerifiedPattern,
@@ -15,6 +17,7 @@ import { callStructuredLlm } from "../../core/llm";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { formatEvolutionForPrompt } from "../02-signals/git-evolution";
 import { BASELINE_FRAMINGS, generateBlindBaseline, type BlindBaseline } from "./baseline";
+import { computeStructuralPrefilter, type StructuralPrefilterResult } from "./ast-skeleton";
 import { proveBreakageCase, type BreakageProverLlm, type EdgeCaseTestEvidence } from "./breakage-prover";
 
 export function passesNoveltyThreshold(audit: NoveltyJudgeOutput, minNovelty = 4): boolean {
@@ -71,6 +74,8 @@ interface NoveltyEvaluation {
   score: (params: Parameters<typeof callStructuredLlm<typeof NoveltyJudgeOutputSchema>>[0]) =>
     ReturnType<typeof callStructuredLlm<typeof NoveltyJudgeOutputSchema>>;
   prover: BreakageProverLlm;
+  hint: (params: Parameters<typeof callStructuredLlm<typeof NoveltyHintOutputSchema>>[0]) =>
+    ReturnType<typeof callStructuredLlm<typeof NoveltyHintOutputSchema>>;
 }
 
 const defaultEvaluation: NoveltyEvaluation = {
@@ -78,6 +83,7 @@ const defaultEvaluation: NoveltyEvaluation = {
   adversary: callStructuredLlm,
   score: callStructuredLlm,
   prover: callStructuredLlm,
+  hint: callStructuredLlm,
 };
 
 const JUDGE_SAMPLES = 3;
@@ -154,6 +160,10 @@ function patternPromptVars(pattern: CandidatePattern): Record<string, string> {
   };
 }
 
+function structuralEvidenceLine(value: StructuralPrefilterResult | undefined): string | undefined {
+  return value ? `Structural skeleton similarity: ${value.similarity.toFixed(3)}. This is advisory shape overlap, not behavioral equivalence; compare boundaries, constants, state transitions, and error behavior independently.` : undefined;
+}
+
 /** Runs Stage 4 Blind Baselines + Adversarial Pass + Head-to-Head Judge with concurrency limit 4. */
 export async function runNoveltyGate(params: {
   patterns: CandidatePattern[];
@@ -165,6 +175,7 @@ export async function runNoveltyGate(params: {
   minNovelty?: number;
   groundingVerified: boolean;
   thorough?: boolean | undefined;
+  constraintProbe?: boolean | undefined;
   /** Cited-file git evolution evidence per pattern ID, shown to the judge as history context. */
   evolutionByPatternId?: ReadonlyMap<string, PatternEvolution> | undefined;
   /** Repo operating constraints; the prover's only allowed budget source. */
@@ -177,11 +188,20 @@ export async function runNoveltyGate(params: {
   const evaluate: NoveltyEvaluation = { ...defaultEvaluation, ...evaluateOverride };
   const judgeTemplate = loadPromptTemplate(params.thorough ? "novelty-judge.md" : "novelty-judge-standard.md");
   const adversaryTemplate = loadPromptTemplate("novelty-adversary.md");
+  const constraintProbe = params.thorough && params.constraintProbe;
+  const hintTemplate = constraintProbe ? loadPromptTemplate("novelty-hint.md") : "";
+  const hintJudgeTemplate = constraintProbe ? loadPromptTemplate("novelty-hint-judge.md") : "";
   const minNovelty = params.minNovelty ?? 3;
+  const operatingConstraints = constraintProbe ? params.operatingConstraints : undefined;
+  const constraintsUsed = (operatingConstraints ?? []).some((c) => c.trim().length > 0);
 
   const evaluations = await runWithConcurrency(params.patterns, 4, async (pattern) => {
     const evolution = params.evolutionByPatternId?.get(pattern.id);
     const gitEvolution = evolution ? formatEvolutionForPrompt(evolution) : undefined;
+    const citedCode = pattern.citations.map((citation) => citation.verbatimSnippet).join("\n");
+    const measure = (baselineTexts: string[]) => computeStructuralPrefilter({
+      baselineTexts, citedCode, language: params.primaryLanguage,
+    });
     if (!params.thorough) {
       const blindBaseline = await evaluate.baseline({
         primaryLanguage: params.primaryLanguage,
@@ -191,17 +211,18 @@ export async function runNoveltyGate(params: {
         codexPath: params.codexPath,
         budget: params.budget,
       });
+      const prefilter = await measure([blindBaseline]);
       const { object: audit } = await evaluate.score({
         stage: "novelty_judge",
         modelId: params.judgeModelId,
         reasoningEffort: params.judgeReasoningEffort,
         codexPath: params.codexPath,
-        prompt: renderTemplate(judgeTemplate, { ...patternPromptVars(pattern), minNovelty: String(minNovelty), blindBaseline, gitEvolution }),
+        prompt: renderTemplate(judgeTemplate, { ...patternPromptVars(pattern), minNovelty: String(minNovelty), blindBaseline, gitEvolution, structuralEvidence: structuralEvidenceLine(prefilter) }),
         schema: NoveltyJudgeOutputSchema,
         maxOutputTokens: 500,
         budget: params.budget,
       });
-      return { pattern, blindBaselines: blindBaseline, audit, detail: undefined, evolution };
+      return { pattern, blindBaselines: blindBaseline, audit, detail: undefined, evolution, prefilter, escalation: undefined };
     }
     const baselines: BlindBaseline[] = [];
     for (const framing of BASELINE_FRAMINGS) {
@@ -213,10 +234,12 @@ export async function runNoveltyGate(params: {
         codexPath: params.codexPath,
         budget: params.budget,
         framing,
+        operatingConstraints,
       });
       baselines.push({ framing, text });
     }
 
+    const prefilter = await measure(baselines.map(({ text }) => text));
     const blindBaselines = formatBaselines(baselines);
     const citedExcerpts = buildCitedExcerpts(pattern);
     const sharedVars = { ...patternPromptVars(pattern), blindBaselines, citedExcerpts, gitEvolution };
@@ -237,6 +260,7 @@ export async function runNoveltyGate(params: {
       minNovelty: String(minNovelty),
       adversarialCase: adversary.standardPracticeCase,
       adversaryStrength: String(adversary.strength),
+      structuralEvidence: structuralEvidenceLine(prefilter),
     });
 
     const samples: NoveltyJudgeOutput[] = [];
@@ -255,7 +279,75 @@ export async function runNoveltyGate(params: {
     }
 
     const { audit, detail } = aggregateJudgeScores(samples, adversary.strength, baselines.length);
-    return { pattern, blindBaselines, audit, detail, evolution };
+
+    // Hint-drop probe (issue #187): only patterns that passed the gate
+    // against constraint-matched baselines are probed, so micro tier can
+    // never smuggle a sub-threshold pattern past the gate. The hint call
+    // sees category + problem statement only — never the mechanism.
+    let escalation: EscalationDetail | undefined = constraintProbe && audit.noveltyScore < minNovelty
+      ? { tier: "latent", constraintsUsed, probeStage: constraintsUsed ? "constraints" : "none" }
+      : undefined;
+    if (constraintProbe && passesNoveltyThreshold(audit, minNovelty)) {
+      const { object: hintOut } = await evaluate.hint({
+        stage: "novelty_hint",
+        modelId: params.judgeModelId,
+        reasoningEffort: params.judgeReasoningEffort,
+        codexPath: params.codexPath,
+        prompt: renderTemplate(hintTemplate, {
+          category: pattern.category,
+          problemStatement: pattern.problemStatement,
+          primaryLanguage: params.primaryLanguage,
+        }),
+        schema: NoveltyHintOutputSchema,
+        maxOutputTokens: 200,
+        budget: params.budget,
+      });
+      const hintedText = await evaluate.baseline({
+        primaryLanguage: params.primaryLanguage,
+        problemStatement: pattern.problemStatement,
+        judgeModelId: params.judgeModelId,
+        judgeReasoningEffort: params.judgeReasoningEffort,
+        codexPath: params.codexPath,
+        budget: params.budget,
+        operatingConstraints,
+        hint: hintOut.hint,
+      });
+      const reproductionPrompt = renderTemplate(hintJudgeTemplate, {
+        ...patternPromptVars(pattern),
+        citedExcerpts,
+        hintedAnswer: hintedText.trim(),
+        operatingConstraintsLabel: operatingConstraints?.filter((c) => c.trim()).join("; ") || "(none stated)",
+        minNovelty: String(minNovelty),
+      });
+      const reproductionSamples: NoveltyJudgeOutput[] = [];
+      for (let i = 0; i < JUDGE_SAMPLES; i++) {
+        const { object } = await evaluate.score({
+          stage: "novelty_judge",
+          modelId: params.judgeModelId,
+          reasoningEffort: params.judgeReasoningEffort,
+          codexPath: params.codexPath,
+          prompt: reproductionPrompt,
+          schema: NoveltyJudgeOutputSchema,
+          maxOutputTokens: 500,
+          budget: params.budget,
+        });
+        reproductionSamples.push(object);
+      }
+      const hintJudgeScores = reproductionSamples.map((sample) => sample.noveltyScore);
+      const spread = Math.max(...hintJudgeScores) - Math.min(...hintJudgeScores);
+      const hintAggregation = spread >= 2 ? "min_disagreement" : "median";
+      const hintNoveltyScore = spread >= 2 ? Math.min(...hintJudgeScores) : median(hintJudgeScores);
+      const reproduced = hintNoveltyScore < minNovelty;
+      escalation = {
+        tier: reproduced ? "micro" : "full",
+        constraintsUsed,
+        hintUsed: hintOut.hint,
+        probeStage: "hint",
+        hintJudgeScores,
+        hintAggregation,
+      };
+    }
+    return { pattern, blindBaselines, audit, detail, escalation, evolution, prefilter };
   });
 
   const kept: VerifiedPattern[] = [];
@@ -274,7 +366,9 @@ export async function runNoveltyGate(params: {
         reason: audit.reasoning,
         noveltyScore: audit.noveltyScore,
         ...(ev.detail ? { noveltyDetail: ev.detail } : {}),
+        ...(ev.prefilter ? { structuralPrefilter: ev.prefilter } : {}),
         ...(ev.evolution ? { evolution: ev.evolution } : {}),
+        ...(ev.escalation ? { escalation: ev.escalation } : {}),
       });
       continue;
     }
@@ -303,6 +397,7 @@ export async function runNoveltyGate(params: {
           reason: proof.reason,
           noveltyScore: audit.noveltyScore,
           ...(ev.detail ? { noveltyDetail: ev.detail } : {}),
+        ...(ev.prefilter ? { structuralPrefilter: ev.prefilter } : {}),
         });
         continue;
       }
@@ -317,7 +412,9 @@ export async function runNoveltyGate(params: {
         ...audit,
         status: "evaluated",
         ...(ev.detail ? { noveltyDetail: ev.detail } : {}),
+        ...(ev.prefilter ? { structuralPrefilter: ev.prefilter } : {}),
         ...(breakageCase ? { breakageCase } : {}),
+        ...(ev.escalation ? { escalation: ev.escalation } : {}),
       },
       ...(ev.evolution ? { evolution: ev.evolution } : {}),
     });

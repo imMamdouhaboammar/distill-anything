@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { parseCliArgs } from "../../src/cli/args";
 import {
   PublishError,
+  inspectPublishArtifact,
   publishSkillToAwesomeRepo,
   resolvePublishRepoUrl,
   resolvePublishSettings,
@@ -356,14 +357,32 @@ describe("publish --set-default config prerequisite", () => {
     return bareRepo;
   }
 
-  function runPublishCli(skillDir: string, repo: string, configPath: string) {
+  function writeFakeScreen(configPath: string, disposition: string) {
+    const fake = join(dirname(configPath), "fake-codex-publication");
+    if (existsSync(dirname(configPath))) {
+      const script = [
+        "#!/bin/sh",
+        'while [ "$#" -gt 0 ]; do',
+        '  if [ "$1" = "-o" ]; then shift; output="$1"; fi',
+        '  shift',
+        'done',
+        'cat >/dev/null',
+        `printf '%s' '${JSON.stringify({ disposition })}' > "$output"`,
+      ].join("\n");
+      writeFileSync(fake, script, { mode: 0o700 });
+    }
+    return fake;
+  }
+
+  function runPublishCli(skillDir: string, repo: string, configPath: string, disposition = "no_findings") {
+    const fake = writeFakeScreen(configPath, disposition);
     return Bun.spawnSync(
       ["bun", "run", "bin/distill-anything.ts", "publish", skillDir, "--repo", repo, "--set-default"],
       {
         cwd: process.cwd(),
         stdout: "pipe",
         stderr: "pipe",
-        env: { ...process.env, DISTILL_CONFIG_PATH: configPath },
+        env: { ...process.env, DISTILL_CONFIG_PATH: configPath, DISTILL_CODEX_PATH: fake },
       },
     );
   }
@@ -388,6 +407,72 @@ describe("publish --set-default config prerequisite", () => {
       rmSync(sandbox, { recursive: true, force: true });
     }
   }, 60000);
+
+  test("declines flagged content without pushing or saving the destination", () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "distill-screen-decline-"));
+    try {
+      const bareRepo = seedBareRepo(sandbox);
+      const skillDir = join(sandbox, "skill-a");
+      createSampleSkill(skillDir, "alpha-engine", "concurrency", "rust");
+      const configPath = join(sandbox, "config.json");
+      const config = JSON.stringify({ provider: "codex", model: "gpt-5.4", reasoningEffort: "medium", updatedAt: "2026-11-28T00:00:00Z" });
+      writeFileSync(configPath, config);
+      const proc = runPublishCli(skillDir, bareRepo, configPath, "flagged");
+      expect(proc.exitCode).toBe(1);
+      expect(proc.stderr.toString()).toContain("screening did not clear");
+      expect(readFileSync(configPath, "utf8")).toBe(config);
+      const log = spawnSync("git", ["--git-dir", bareRepo, "log", "--oneline", "main"], { encoding: "utf8" });
+      expect(log.stdout.trim().split("\n")).toHaveLength(1);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  test("a blocked discussion never opens the prefilled browser URL", () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "distill-discussion-screen-"));
+    try {
+      const skillDir = join(sandbox, "skill");
+      createSampleSkill(skillDir, "alpha-engine", "concurrency", "rust");
+      const configPath = join(sandbox, "config.json");
+      const fake = writeFakeScreen(configPath, "flagged");
+      const marker = join(sandbox, "browser-opened");
+      const opener = process.platform === "darwin" ? "open" : "xdg-open";
+      writeFileSync(join(sandbox, opener), '#!/bin/sh\n: > "$BROWSER_MARKER"\n', { mode: 0o700 });
+      const proc = Bun.spawnSync(
+        ["bun", "run", "bin/distill-anything.ts", "discuss", skillDir, "--open"],
+        {
+          cwd: process.cwd(), stdout: "pipe", stderr: "pipe",
+          env: {
+            ...process.env, PATH: `${sandbox}:${process.env.PATH}`, BROWSER_MARKER: marker,
+            DISTILL_CONFIG_PATH: configPath, DISTILL_CODEX_PATH: fake,
+          },
+        },
+      );
+      expect(proc.exitCode).toBe(1);
+      expect(proc.stderr.toString()).toContain("screening did not clear");
+      expect(existsSync(marker)).toBe(false);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
+
+  test("publishes the inspected snapshot without reopening the source artifact", () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "distill-publish-snapshot-"));
+    try {
+      const bareRepo = seedBareRepo(sandbox);
+      const skillDir = join(sandbox, "skill");
+      createSampleSkill(skillDir, "alpha-engine", "concurrency", "rust");
+      const snapshot = inspectPublishArtifact(skillDir);
+      const old = readFileSync(join(skillDir, "SKILL.md"), "utf8");
+      writeFileSync(join(skillDir, "SKILL.md"), old + "\nNew local draft detail\n");
+      const result = publishSkillToAwesomeRepo({ skillDir, snapshot, repo: bareRepo, workDir: join(sandbox, "work") });
+      expect(result.status).toBe("published");
+      const emitted = spawnSync("git", ["--git-dir", bareRepo, "show", "main:skills/alpha-engine/SKILL.md"], { encoding: "utf8" });
+      expect(emitted.stdout).toBe(old);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
+  });
 
   test("persists the default into an existing config", () => {
     const sandbox = mkdtempSync(join(tmpdir(), "distill-setdefault-test-"));

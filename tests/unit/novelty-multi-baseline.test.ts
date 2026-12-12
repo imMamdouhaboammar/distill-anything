@@ -63,9 +63,10 @@ function makeEvaluate(samples: NoveltyJudgeOutput[], adversaryStrength = 2) {
   const captured: Captured = { baselineFramings: [], adversaryCalls: [], judgeCalls: [] };
   let judgeIdx = 0;
   const evaluate = {
-    baseline: async (params: { framing?: string }) => {
+    baseline: async (params: { framing?: string | undefined; hint?: string | undefined }) => {
       captured.baselineFramings.push(params.framing);
-      return `Blind baseline (${params.framing ?? "direct"}): guard shared state with a mutex and retry on contention. `.repeat(6);
+      const label = params.hint ? "Hinted baseline" : `Blind baseline (${params.framing ?? "direct"})`;
+      return `${label}: guard shared state with a mutex and retry on contention. `.repeat(6);
     },
     adversary: async (params: { stage: string; maxOutputTokens: number; prompt: string }) => {
       captured.adversaryCalls.push(params);
@@ -93,6 +94,12 @@ function makeEvaluate(samples: NoveltyJudgeOutput[], adversaryStrength = 2) {
       judgeIdx += 1;
       return { object: sample, cost: fakeCost("novelty_judge") };
     },
+    // Issue #187 hint probe: reproduction samples reuse the last score
+    // sample (>= minNovelty in these fixtures), so kept patterns tier full.
+    hint: async () => ({
+      object: { hint: "bounded rejection signal" },
+      cost: fakeCost("novelty_hint"),
+    }),
   };
   return { evaluate, captured };
 }

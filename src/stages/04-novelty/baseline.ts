@@ -19,7 +19,13 @@ export class StubBaselineError extends Error {
   }
 }
 
-/** Generates a blind baseline solution from ONLY the problemStatement & language. */
+/**
+ * Generates a blind baseline solution from the problemStatement, language,
+ * and (optionally) the repo's operating constraints. Constraints are
+ * solution-free context: the baseline stays blind to the pattern itself.
+ * The hint variant adds one abstract architectural direction for the
+ * hint-drop probe (issue #187).
+ */
 export async function generateBlindBaseline(params: {
   primaryLanguage: string;
   problemStatement: string;
@@ -28,13 +34,18 @@ export async function generateBlindBaseline(params: {
   codexPath?: string | undefined;
   budget: BudgetLedger;
   framing?: BaselineFraming;
+  operatingConstraints?: string[] | undefined;
+  hint?: string | undefined;
   llmCall?: typeof callTextLlm;
 }): Promise<string> {
   const framing = params.framing ?? "direct";
+  const constraints = (params.operatingConstraints ?? []).map((c) => c.trim()).filter((c) => c.length > 0);
   const template = loadPromptTemplate("novelty-baseline.md");
   const prompt = renderTemplate(template, {
     primaryLanguage: params.primaryLanguage,
     problemStatement: params.problemStatement,
+    operatingConstraints: constraints.length > 0 ? constraints.map((c) => `- ${c}`).join("\n") : undefined,
+    hint: params.hint?.trim() ? params.hint.trim() : undefined,
     framingSimplest: framing === "simplest" ? "yes" : undefined,
     framingHardened: framing === "hardened" ? "yes" : undefined,
   });
@@ -79,6 +90,7 @@ export async function generateBlindBaselines(params: {
   judgeReasoningEffort?: ReasoningEffort | undefined;
   codexPath?: string | undefined;
   budget: BudgetLedger;
+  operatingConstraints?: string[] | undefined;
   llmCall?: typeof callTextLlm;
 }): Promise<BlindBaseline[]> {
   const baselines: BlindBaseline[] = [];

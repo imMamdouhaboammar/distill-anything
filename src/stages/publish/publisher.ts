@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -136,7 +136,7 @@ function ensureWorkTree(repoUrl: string, branch: string, workDir: string): void 
   }
 }
 
-function inspectPublishArtifact(skillDir: string) {
+export function inspectPublishArtifact(skillDir: string) {
   const inspected = inspectSkillDirectory(skillDir);
   const { report, result } = inspected;
   if (!report || !result.ok) {
@@ -151,6 +151,8 @@ function inspectPublishArtifact(skillDir: string) {
   return { absDir: result.skillDir, report, files: inspected.files };
 }
 
+export type PublishSnapshot = ReturnType<typeof inspectPublishArtifact>;
+
 export function validateSkillDirForPublish(skillDir: string): { absDir: string; report: DistillReport } {
   const { absDir, report } = inspectPublishArtifact(skillDir);
   return { absDir, report };
@@ -161,10 +163,11 @@ export function publishSkillToAwesomeRepo(params: {
   repo: string;
   branch?: string | undefined;
   workDir?: string | undefined;
+  snapshot?: PublishSnapshot | undefined;
 }): PublishResult {
   const branch = params.branch?.trim() || "main";
   const repoUrl = resolvePublishRepoUrl(params.repo);
-  const { files, report } = inspectPublishArtifact(params.skillDir);
+  const { files, report } = params.snapshot ?? inspectPublishArtifact(params.skillDir);
   const skillSlug = report.profile.skillSlug;
 
   const safeKey = params.repo.replace(/[^A-Za-z0-9_.-]+/g, "_");
@@ -173,6 +176,8 @@ export function publishSkillToAwesomeRepo(params: {
 
   ensureWorkTree(repoUrl, branch, workDir);
 
+  const stagedBefore = runGit(["diff", "--cached", "--quiet"], workDir);
+  if (stagedBefore.status !== 0) throw new PublishError("Publication worktree has staged changes; refusing to include them.");
   const destSkillDir = join(workDir, "skills", skillSlug);
   rmSync(destSkillDir, { recursive: true, force: true });
   for (const { relativePath, content } of files) {
@@ -195,7 +200,38 @@ export function publishSkillToAwesomeRepo(params: {
     }
   }
 
-  const statusRes = runGit(["status", "--porcelain"], workDir);
+  // The validator ignores unrelated files. Refuse anything the index generator
+  // added under the skill path before recording that exact directory in Git.
+  const expectedPaths = new Set(files.map((file) => file.relativePath));
+  const allowedDirectories = new Set<string>();
+  for (const { relativePath } of files) {
+    const segments = relativePath.split("/");
+    for (let depth = 1; depth < segments.length; depth++) {
+      allowedDirectories.add(segments.slice(0, depth).join("/"));
+    }
+  }
+  if (!lstatSync(destSkillDir).isDirectory()) throw new PublishError("Reviewed skill directory was replaced.");
+  const pending = [""];
+  while (pending.length > 0) {
+    const current = pending.pop()!;
+    for (const entry of readdirSync(join(destSkillDir, current), { withFileTypes: true })) {
+      const path = current ? `${current}/${entry.name}` : entry.name;
+      if (entry.isDirectory() && allowedDirectories.has(path)) pending.push(path);
+      else if (!entry.isFile() || !expectedPaths.has(path)) {
+        throw new PublishError("The publication worktree contains a file outside the reviewed skill snapshot.");
+      }
+    }
+  }
+  const after = inspectPublishArtifact(destSkillDir);
+  const original = new Map(files.map((file) => [file.relativePath, file.content]));
+  if (after.files.length !== original.size || after.files.some(
+    (file) => original.get(file.relativePath) !== file.content,
+  )) throw new PublishError("The publication worktree changed the reviewed skill bytes; refusing to push.");
+  const paths = [`skills/${skillSlug}`];
+  for (const path of ["README.md", "registry.json"]) {
+    if (existsSync(join(workDir, path))) paths.push(path);
+  }
+  const statusRes = runGit(["status", "--porcelain", "--", ...paths], workDir);
   if (statusRes.status !== 0) {
     throw new PublishError(`git status failed: ${statusRes.stderr}`);
   }
@@ -209,7 +245,7 @@ export function publishSkillToAwesomeRepo(params: {
     };
   }
 
-  const addRes = runGit(["add", "-A"], workDir);
+  const addRes = runGit(["add", "-A", "--", ...paths], workDir);
   if (addRes.status !== 0) {
     throw new PublishError(`git add failed: ${addRes.stderr}`);
   }

@@ -26,10 +26,13 @@ import { formatOrgScanTable, scanOrganization } from "../src/stages/org-scan/sca
 import {
   DEFAULT_AWESOME_REPO,
   PublishError,
+  inspectPublishArtifact,
+  type PublishSnapshot,
   publishSkillToAwesomeRepo,
   resolvePublishSettings,
 } from "../src/stages/publish/publisher";
-import { DiscussError, openSkillDiscussion } from "../src/stages/publish/discuss";
+import { buildDiscussionContent, DiscussError, openSkillDiscussion } from "../src/stages/publish/discuss";
+import { screenOutbound, type OutboundScreen } from "../src/stages/publish/screen-outbound";
 import { runIncrementalUpdate } from "../src/stages/update/incremental";
 import { partitionByEvalGate, runEvalGateIfEnabled, type EvalGateOutcome } from "../src/eval/gate";
 import { skippedNoveltyAudit, type VerifiedPattern } from "../src/schemas/novelty";
@@ -66,7 +69,9 @@ function toCodexModelId(modelName: string): string {
   return modelName.includes(":") ? modelName : `codex:${modelName}`;
 }
 
-function maybeOpenDiscussion(params: {
+async function maybeOpenDiscussion(params: {
+  snapshot: PublishSnapshot;
+  screen: OutboundScreen;
   skillDir: string;
   cliDiscuss?: boolean | undefined;
   cliTarget?: "auto" | "source" | "awesome" | undefined;
@@ -74,11 +79,20 @@ function maybeOpenDiscussion(params: {
   awesomeBranch?: string | undefined;
   published?: boolean | undefined;
   reporter: Reporter;
-}): void {
+}): Promise<void> {
   if (!params.cliDiscuss) return;
   try {
+    const content = buildDiscussionContent({
+      skillDir: params.skillDir,
+      snapshot: params.snapshot,
+      awesomeRepo: params.awesomeRepo,
+      awesomeBranch: params.awesomeBranch,
+      published: params.published,
+    });
+    await screenOutbound(discussionRecords(content), params.screen);
     const res = openSkillDiscussion({
       skillDir: params.skillDir,
+      content,
       target: params.cliTarget ?? "auto",
       awesomeRepo: params.awesomeRepo,
       awesomeBranch: params.awesomeBranch,
@@ -114,15 +128,11 @@ interface AutoPublishOutcome {
 function maybeAutoPublish(params: {
   skillDir: string;
   cliPublish?: boolean | undefined;
-  cliRepo?: string | undefined;
+  settings: ReturnType<typeof resolvePublishSettings>;
+  snapshot: PublishSnapshot;
   reporter: Reporter;
 }): AutoPublishOutcome {
-  const savedConfig = tryLoadConfig();
-  const settings = resolvePublishSettings({
-    cliPublish: params.cliPublish,
-    cliRepo: params.cliRepo,
-    config: savedConfig,
-  });
+  const { settings } = params;
   const outcome: AutoPublishOutcome = {
     repo: settings.repo,
     branch: settings.branch,
@@ -143,6 +153,7 @@ function maybeAutoPublish(params: {
       skillDir: params.skillDir,
       repo: settings.repo,
       branch: settings.branch,
+      snapshot: params.snapshot,
     });
     if (res.status === "published") {
       outcome.published = true;
@@ -169,22 +180,59 @@ interface ExecutionConfig {
   codexPath: string | undefined;
 }
 
-function publishAndDiscuss(params: {
+function discussionRecords(content: ReturnType<typeof buildDiscussionContent>) {
+  return [
+    { relativePath: "discussion/title", content: content.title },
+    { relativePath: "discussion/body", content: content.body },
+  ];
+}
+
+function standaloneScreen(config: DistillConfig | null): OutboundScreen {
+  return {
+    modelId: toCodexModelId(config?.judgeModel ?? config?.model ?? "default"),
+    reasoningEffort: config?.judgeReasoningEffort ?? "low",
+    budget: new BudgetLedger(0.50),
+  };
+}
+
+async function publishAndDiscuss(params: {
+  exec: ExecutionConfig;
+  budget: BudgetLedger;
   skillDir: string;
   publish?: boolean | undefined;
   publishRepo?: string | undefined;
   discuss?: boolean | undefined;
   discussTarget?: "auto" | "source" | "awesome" | undefined;
   reporter: Reporter;
-}): void {
-  const outcome = maybeAutoPublish({
-    skillDir: params.skillDir,
-    cliPublish: params.publish,
-    cliRepo: params.publishRepo,
-    reporter: params.reporter,
+}): Promise<void> {
+  const settings = resolvePublishSettings({
+    cliPublish: params.publish, cliRepo: params.publishRepo, config: tryLoadConfig(),
   });
-  maybeOpenDiscussion({
+  if (!settings.shouldPublish && !params.discuss) {
+    if (params.publish === true && !settings.repo) params.reporter.warn("No publish repository configured.");
+    return;
+  }
+  const screen: OutboundScreen = {
+    modelId: params.exec.effectiveJudgeModel,
+    reasoningEffort: params.exec.effectiveJudgeReasoning,
+    codexPath: params.exec.codexPath,
+    budget: params.budget,
+  };
+  let snapshot: PublishSnapshot;
+  try {
+    snapshot = inspectPublishArtifact(params.skillDir);
+    await screenOutbound(snapshot.files, screen);
+  } catch (err) {
+    params.reporter.warn(err instanceof PublishError ? err.message : "Publication screening could not finish; nothing was sent.");
+    return;
+  }
+  const outcome = maybeAutoPublish({
+    skillDir: params.skillDir, cliPublish: params.publish, settings, snapshot, reporter: params.reporter,
+  });
+  await maybeOpenDiscussion({
     skillDir: params.skillDir,
+    snapshot,
+    screen,
     cliDiscuss: params.discuss,
     cliTarget: params.discussTarget,
     awesomeRepo: outcome.repo ?? params.publishRepo,
@@ -273,10 +321,10 @@ async function handleScanOrgMode(
   }
 }
 
-function handlePublishMode(
+async function handlePublishMode(
   options: Extract<CliOptions, { mode: "publish" }>,
   reporter: Reporter,
-): number {
+): Promise<number> {
   const savedConfig = tryLoadConfig();
   if (options.setDefault && !savedConfig) {
     reporter.error(
@@ -290,8 +338,12 @@ function handlePublishMode(
     options.branch ?? process.env.DISTILL_PUBLISH_BRANCH?.trim() ?? savedConfig?.publishBranch ?? "main";
 
   try {
+    const snapshot = inspectPublishArtifact(options.skillDir);
+    const screen = standaloneScreen(savedConfig);
+    await screenOutbound(snapshot.files, screen);
     const result = publishSkillToAwesomeRepo({
       skillDir: options.skillDir,
+      snapshot,
       repo: targetRepo,
       branch: targetBranch,
     });
@@ -315,8 +367,10 @@ function handlePublishMode(
     } else {
       reporter.info(`${result.skillSlug} is already up to date in ${result.repo}.`);
     }
-    maybeOpenDiscussion({
+    await maybeOpenDiscussion({
       skillDir: options.skillDir,
+      snapshot,
+      screen,
       cliDiscuss: options.discuss,
       cliTarget: options.discussTarget,
       awesomeRepo: targetRepo,
@@ -334,16 +388,22 @@ function handlePublishMode(
   }
 }
 
-function handleDiscussMode(
+async function handleDiscussMode(
   options: Extract<CliOptions, { mode: "discuss" }>,
   reporter: Reporter,
-): number {
+): Promise<number> {
   const savedConfig = tryLoadConfig();
   const awesomeRepo =
     options.awesomeRepo ?? process.env.DISTILL_PUBLISH_REPO?.trim() ?? savedConfig?.publishRepo ?? DEFAULT_AWESOME_REPO;
   try {
+    const snapshot = inspectPublishArtifact(options.skillDir);
+    const content = buildDiscussionContent({ skillDir: options.skillDir, awesomeRepo, snapshot });
+    if (!options.dryRun) {
+      await screenOutbound([...snapshot.files, ...discussionRecords(content)], standaloneScreen(savedConfig));
+    }
     const result = openSkillDiscussion({
       skillDir: options.skillDir,
+      content,
       target: options.target,
       targetRepo: options.repo,
       category: options.category,
@@ -352,7 +412,7 @@ function handleDiscussMode(
       openBrowser: options.open,
     });
     if (options.json) {
-      console.log(JSON.stringify(result, null, 2));
+      console.log(JSON.stringify(options.dryRun ? { ...result, url: undefined } : result, null, 2));
     } else if (result.status === "created") {
       reporter.info(`Opened GitHub Discussion #${result.discussionNumber ?? "?"} -> ${result.url}`);
     } else if (result.status === "browser_opened") {
@@ -360,7 +420,7 @@ function handleDiscussMode(
     } else {
       reporter.info(`[dry-run] Target: ${result.targetRepo} | Mentions: ${result.mentionedOwners.join(", ") || "none"}`);
       reporter.info(`[dry-run] Title: ${result.title}`);
-      reporter.info(`[dry-run] URL: ${result.url}`);
+
     }
     return 0;
   } catch (err) {
@@ -543,7 +603,9 @@ async function handleMergeMode(
     });
     const { outSkillDir, report } = writeMergedArtifacts(options, merged, exec, budget);
     reporter.printReport(report);
-    publishAndDiscuss({
+    await publishAndDiscuss({
+      exec,
+      budget,
       skillDir: outSkillDir,
       publish: options.publish,
       publishRepo: options.publishRepo,
@@ -616,7 +678,9 @@ async function runRepoIncrementalUpdate(
       `Incremental update complete (${inc.fromSha.slice(0, 8)}..${inc.toSha.slice(0, 8)}): promoted=${inc.promoted}, added=${inc.added}, deprecated=${inc.deprecated}`,
     );
     reporter.printReport(inc.report);
-    publishAndDiscuss({
+    await publishAndDiscuss({
+      exec,
+      budget,
       skillDir: resolve(options.out, ingest.profile.skillSlug),
       publish: options.publish,
       publishRepo: options.publishRepo,
@@ -672,6 +736,7 @@ async function runNoveltyFilter(params: {
     minNovelty: params.options.minNovelty,
     groundingVerified: params.groundingMode === "verified_disk",
     thorough: params.options.thoroughNovelty,
+    constraintProbe: params.options.constraintProbe,
     evolutionByPatternId: params.evolutionByPatternId,
     operatingConstraints: params.mined.operatingConstraints,
     edgeCaseTests: params.mined.edgeCaseTests,
@@ -1114,7 +1179,9 @@ async function handleDistillMode(
     });
 
     reporter.printReport(report);
-    publishAndDiscuss({
+    await publishAndDiscuss({
+      exec,
+      budget,
       skillDir: outSkillDir,
       publish: options.publish,
       publishRepo: options.publishRepo,
