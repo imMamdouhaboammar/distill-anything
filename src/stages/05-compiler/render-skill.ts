@@ -1,6 +1,7 @@
 import type { RepoProfile } from "../../schemas/repo-profile";
 import type { VerifiedPattern } from "../../schemas/novelty";
 import type { GroundingMode } from "../../schemas/report";
+import type { BattleScar } from "../../schemas/signal-bundle";
 import { formatSourceAttribution } from "../../core/attribution";
 import { countTokens } from "../../core/tokens";
 
@@ -17,6 +18,21 @@ function limitWords(text: string, maxWords: number): string {
   return `${words.slice(0, maxWords).join(" ")}…`;
 }
 
+function scarLine(scar: BattleScar): string {
+  const tried = limitWords(scar.triedSubject, 16);
+  const context = limitWords(scar.failureContext, 24);
+  if (scar.kind === "hotfix") {
+    return `- **Emergency fix**: ${tried} (\`${scar.triedSha.slice(0, 8)}\`). **Context**: ${context}`;
+  }
+  if (scar.kind === "replacement") {
+    return `- **Removed**: ${tried} (\`${scar.triedSha.slice(0, 8)}\`). **Context**: ${context}`;
+  }
+  const replaced = scar.replacementSha
+    ? `**Replaced by**: ${limitWords(scar.replacementSubject ?? "", 16)} (\`${scar.replacementSha.slice(0, 8)}\`)`
+    : "**Replaced by**: removed";
+  return `- **Tried**: ${tried} (\`${scar.triedSha.slice(0, 8)}\`). **Failed**: ${context} (reverted in \`${(scar.revertSha ?? "").slice(0, 8)}\`) ${replaced}.`;
+}
+
 function buildSkillMarkdown(params: {
   profile: RepoProfile;
   operatingConstraints: string[];
@@ -24,11 +40,13 @@ function buildSkillMarkdown(params: {
   maxCellWords?: number;
   includeQuickRules: boolean;
   quickRulesLimit?: number;
+  battleScars?: BattleScar[];
+  battleScarsLimit?: number;
   unverified?: boolean;
   groundingMode?: GroundingMode;
   semanticGroundingSkipped?: boolean;
 }): string {
-  const { profile, operatingConstraints, patterns, maxCellWords, includeQuickRules, quickRulesLimit, unverified, groundingMode, semanticGroundingSkipped } = params;
+  const { profile, operatingConstraints, patterns, maxCellWords, includeQuickRules, quickRulesLimit, battleScars, battleScarsLimit, unverified, groundingMode, semanticGroundingSkipped } = params;
   const topCategories = Array.from(new Set(patterns.map((p) => p.pattern.category))).slice(0, 3).join(", ");
   const constraintsSummary = limitWords(operatingConstraints[0] ?? "high reliability or performance is required", 16);
 
@@ -80,6 +98,18 @@ function buildSkillMarkdown(params: {
     }
   }
 
+  const scarSlice = (battleScars ?? []).slice(0, battleScarsLimit ?? battleScars?.length ?? 0);
+  if (scarSlice.length > 0) {
+    lines.push(
+      "",
+      "## Battle Scars (Proven Anti-Patterns)",
+      "Approaches this codebase tried and abandoned. Do not reintroduce them without addressing the recorded failure.",
+    );
+    for (const scar of scarSlice) {
+      lines.push(scarLine(scar));
+    }
+  }
+
   return `${lines.join("\n")}\n`;
 }
 
@@ -88,6 +118,7 @@ export function renderSkillIndex(params: {
   profile: RepoProfile;
   operatingConstraints: string[];
   patterns: VerifiedPattern[];
+  battleScars?: BattleScar[];
   unverified?: boolean;
   groundingMode?: GroundingMode;
   semanticGroundingSkipped?: boolean;
@@ -125,16 +156,34 @@ export function renderSkillIndex(params: {
     }
   }
 
-  // Pass 3: Tighten table cells further if many patterns
-  for (const words of [12, 8]) {
+  // Pass 2.5: Trim Battle Scars one by one (quick rules already exhausted)
+  const scarCount = params.battleScars?.length ?? 0;
+  for (let limit = scarCount - 1; limit >= 0; limit--) {
     markdown = buildSkillMarkdown({
       ...params,
-      maxCellWords: words,
+      maxCellWords: 18,
       includeQuickRules: false,
+      battleScarsLimit: limit,
     });
     const tokens = countTokens(markdown);
     if (tokens <= SKILL_INDEX_HARD_CAP) {
       return { markdown, tokenCount: tokens };
+    }
+  }
+
+  // Pass 3: Tighten table cells further if many patterns
+  for (const words of [12, 8]) {
+    for (const scarLimit of [scarCount, 0]) {
+      markdown = buildSkillMarkdown({
+        ...params,
+        maxCellWords: words,
+        includeQuickRules: false,
+        battleScarsLimit: scarLimit,
+      });
+      const tokens = countTokens(markdown);
+      if (tokens <= SKILL_INDEX_HARD_CAP) {
+        return { markdown, tokenCount: tokens };
+      }
     }
   }
 

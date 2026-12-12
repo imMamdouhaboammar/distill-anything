@@ -15,6 +15,7 @@ import { InvalidModelError, MissingApiKeyError, parseModelId, validateApiKeys } 
 import { ingestRepository, toKebabSlug, type IngestResult } from "../src/stages/01-ingest";
 import { buildSignalBundle, resolveSignalBudgets } from "../src/stages/02-signals/bundler";
 import { collectPatternEvolution } from "../src/stages/02-signals/git-evolution";
+import type { BattleScar } from "../src/schemas/signal-bundle";
 import { GroundingFailureError, minePatterns, type MiningResult } from "../src/stages/03-miner/extract";
 import { extractPatternsFromFindings } from "../src/stages/03-miner/from-findings";
 import { runNoveltyGate } from "../src/stages/04-novelty/judge";
@@ -701,6 +702,8 @@ function writeDistillReport(params: {
   breakageProofSkipped?: boolean;
   evalGate?: EvalGateReport | undefined;
   signalBudgets?: SignalBudgetsReport;
+  battleScars?: BattleScar[];
+  graveyardScannedDepth?: number;
 }): DistillReport {
   const report: DistillReport = {
     version: "1.0",
@@ -748,6 +751,12 @@ function writeDistillReport(params: {
   if (params.mined.drillDown) {
     report.drillDown = params.mined.drillDown;
   }
+  if (params.battleScars && params.battleScars.length > 0) {
+    report.battleScars = params.battleScars;
+  }
+  if (params.graveyardScannedDepth !== undefined) {
+    report.graveyardScannedDepth = params.graveyardScannedDepth;
+  }
   const keptNoveltyAudits = collectKeptNoveltyAudits(params.keptPatterns ?? []);
   if (keptNoveltyAudits.length > 0) report.keptNoveltyAudits = keptNoveltyAudits;
   const patternEvolution = collectPatternEvolutionEntries(params.keptPatterns ?? []);
@@ -765,6 +774,8 @@ type MiningStageResult =
       mined: MiningResult;
       groundingMode: GroundingMode;
       signalBudgets?: SignalBudgetsReport;
+      battleScars?: BattleScar[];
+      graveyardScannedDepth?: number;
     };
 
 async function runRepoOrFindingsMining(
@@ -828,6 +839,10 @@ async function runRepoOrFindingsMining(
       mined,
       groundingMode: "verified_disk",
       signalBudgets: { ...budgets, maxFiles: options.maxFiles },
+      ...(bundle.battleScars ? { battleScars: bundle.battleScars } : {}),
+      ...(bundle.graveyardScannedDepth !== undefined
+        ? { graveyardScannedDepth: bundle.graveyardScannedDepth }
+        : {}),
     };
   }
 
@@ -871,6 +886,7 @@ function renderSkillFiles(params: {
   options: Extract<CliOptions, { mode: "repo" | "from-findings" }>;
   mined: MiningResult;
   kept: VerifiedPattern[];
+  battleScars?: BattleScar[];
 }): {
   files: Array<{ filename: string; markdown: string }>;
   skillMd: string;
@@ -886,6 +902,7 @@ function renderSkillFiles(params: {
     profile: params.profile,
     operatingConstraints: params.mined.operatingConstraints,
     patterns: params.kept,
+    ...(params.battleScars ? { battleScars: params.battleScars } : {}),
     unverified: params.options.skipNovelty,
     groundingMode: params.groundingMode,
     semanticGroundingSkipped: params.mined.semanticGroundingSkipped,
@@ -916,6 +933,8 @@ function compileAndWriteSkill(params: {
   evalGate?: EvalGateReport | undefined;
   breakageProofSkipped?: boolean;
   signalBudgets?: SignalBudgetsReport;
+  battleScars?: BattleScar[];
+  graveyardScannedDepth?: number;
 }): DistillReport {
   const { files, skillMd, skillIndexTokens, partialOverlapPatterns } = renderSkillFiles(params);
 
@@ -941,6 +960,10 @@ function compileAndWriteSkill(params: {
         ...(params.breakageProofSkipped !== undefined ? { breakageProofSkipped: params.breakageProofSkipped } : {}),
         evalGate: params.evalGate,
         ...(params.signalBudgets ? { signalBudgets: params.signalBudgets } : {}),
+        ...(params.battleScars ? { battleScars: params.battleScars } : {}),
+        ...(params.graveyardScannedDepth !== undefined
+          ? { graveyardScannedDepth: params.graveyardScannedDepth }
+          : {}),
       });
     },
   });
@@ -958,6 +981,7 @@ async function runStagedEvalGate(params: {
   options: Extract<CliOptions, { mode: "repo" | "from-findings" }>;
   mined: MiningResult;
   kept: VerifiedPattern[];
+  battleScars?: BattleScar[];
   exec: ExecutionConfig;
   budget: BudgetLedger;
   reporter: Reporter;
@@ -1037,6 +1061,7 @@ async function handleDistillMode(
         groundingMode: stage.groundingMode,
         options,
         mined: stage.mined,
+        ...(stage.battleScars ? { battleScars: stage.battleScars } : {}),
         exec,
         budget,
         reporter,
@@ -1093,6 +1118,10 @@ async function handleDistillMode(
         skillIndexTokens: 0,
         evalGate: evalGateReport,
         ...(stage.signalBudgets ? { signalBudgets: stage.signalBudgets } : {}),
+        ...(stage.battleScars ? { battleScars: stage.battleScars } : {}),
+        ...(stage.graveyardScannedDepth !== undefined
+          ? { graveyardScannedDepth: stage.graveyardScannedDepth }
+          : {}),
       });
       reporter.error("Zero patterns passed verification. Wrote distill-report.json.");
       return 4;
@@ -1111,6 +1140,10 @@ async function handleDistillMode(
       budget,
       evalGate: evalGateReport,
       ...(stage.signalBudgets ? { signalBudgets: stage.signalBudgets } : {}),
+      ...(stage.battleScars ? { battleScars: stage.battleScars } : {}),
+      ...(stage.graveyardScannedDepth !== undefined
+        ? { graveyardScannedDepth: stage.graveyardScannedDepth }
+        : {}),
     });
 
     reporter.printReport(report);
