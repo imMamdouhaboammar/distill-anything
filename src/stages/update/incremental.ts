@@ -1,3 +1,4 @@
+import { collectKeptNoveltyAudits } from "../../schemas/report";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, extname, join, relative, resolve, sep } from "node:path";
 import { z } from "zod";
@@ -410,6 +411,7 @@ export async function applyIncrementalDecisions(params: {
   budget: BudgetLedger;
   minNovelty: number;
   skipNovelty: boolean;
+  thoroughNovelty?: boolean | undefined;
 }): Promise<{
   promoted: number;
   added: number;
@@ -507,6 +509,7 @@ export async function applyIncrementalDecisions(params: {
         budget: params.budget,
         minNovelty: params.minNovelty,
         groundingVerified: true,
+        thorough: params.thoroughNovelty,
       });
       verifiedAdditions = novelty.kept;
       updateDropped.push(...novelty.dropped);
@@ -538,6 +541,7 @@ export async function applyIncrementalDecisions(params: {
     patterns: finalPatterns.map((f) => f.vp),
     unverified: noveltyGateSkipped,
     groundingMode: params.report.groundingMode ?? "verified_disk",
+    semanticGroundingSkipped: true,
   });
 
 
@@ -551,8 +555,18 @@ export async function applyIncrementalDecisions(params: {
     updatedAt: new Date().toISOString(),
   };
 
+  const { keptNoveltyAudits: _previousReceipts, ...baseReport } = params.report;
+  const priorReceiptById = new Map((_previousReceipts ?? []).map((entry) => [entry.patternId, entry]));
+  const currentReceipts = finalPatterns.flatMap(({ vp, preservedMarkdown }) => {
+    const fresh = collectKeptNoveltyAudits([vp]);
+    if (fresh.length > 0 || !preservedMarkdown || vp.audit.status === "skipped") return fresh;
+    const priorReceipt = priorReceiptById.get(vp.pattern.id);
+    return priorReceipt && priorReceipt.audit.noveltyScore === vp.audit.noveltyScore &&
+      priorReceipt.audit.transferabilityScore === vp.audit.transferabilityScore ? [priorReceipt] : [];
+  });
   const updatedReport: DistillReport = {
-    ...params.report,
+    ...baseReport,
+    ...(currentReceipts.length ? { keptNoveltyAudits: currentReceipts } : {}),
     profile: updatedProfile,
     totalCandidatesExtracted: params.report.totalCandidatesExtracted + allNewCandidates.length,
     groundingFailures: params.report.groundingFailures + failedCandidates,
@@ -561,6 +575,7 @@ export async function applyIncrementalDecisions(params: {
     transferableRules: finalPatterns.map(({ vp }) => ({ patternId: vp.pattern.id, rule: vp.pattern.transferableRule })),
     patternsKept: finalPatterns.length,
     noveltyGateSkipped,
+    semanticGroundingSkipped: true,
     costs: [...params.report.costs, ...params.budget.getEntries()],
     totalCostUsd: Number((params.report.totalCostUsd + params.budget.getTotalCostUsd()).toFixed(6)),
     skillIndexTokens,
@@ -600,6 +615,7 @@ export async function runIncrementalUpdate(params: {
   budget: BudgetLedger;
   minNovelty: number;
   skipNovelty: boolean;
+  thoroughNovelty?: boolean | undefined;
 }): Promise<IncrementalRunOutcome> {
   const outSkillDir = resolve(params.outDir, params.skillSlug);
   const reportPath = join(outSkillDir, "distill-report.json");
@@ -731,6 +747,7 @@ export async function runIncrementalUpdate(params: {
     budget: params.budget,
     minNovelty: params.minNovelty,
     skipNovelty: params.skipNovelty,
+    thoroughNovelty: params.thoroughNovelty,
   });
 
   return {

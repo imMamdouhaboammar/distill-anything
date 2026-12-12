@@ -19,7 +19,31 @@ export const NoveltyJudgeOutputSchema = z.object({
   reasoning: z.string().min(30).max(2000).describe("Concise 1-2 sentence justification under 500 characters."),
 });
 
-const EvaluatedAuditSchema = NoveltyJudgeOutputSchema.extend({ status: z.literal("evaluated").optional() });
+export const NoveltyAdversaryOutputSchema = z.object({
+  standardPracticeCase: z
+    .string()
+    .min(30)
+    .max(1500)
+    .describe("The strongest case that the candidate pattern is standard practice already covered by the blind baselines."),
+  strength: z
+    .number()
+    .int()
+    .min(1)
+    .max(5)
+    .describe("1=Case is weak, the mechanism is genuinely absent from the baselines; 5=Textbook practice the baselines fully cover."),
+});
+
+export const NoveltyDetailSchema = z.object({
+  baselineCount: z.number().int().min(1),
+  adversaryStrength: z.number().int().min(1).max(5),
+  judgeScores: z.array(z.number().int().min(1).max(5)).min(1),
+  aggregation: z.enum(["median", "min_disagreement"]),
+});
+
+const EvaluatedAuditSchema = NoveltyJudgeOutputSchema.extend({
+  status: z.literal("evaluated").optional(),
+  noveltyDetail: NoveltyDetailSchema.optional(),
+});
 const UnevaluatedAuditSchema = z.object({
   status: z.literal("skipped"),
   reasoning: z.string().min(1),
@@ -61,4 +85,6 @@ export const VerifiedPatternSchema = z.object({
 });
 
 export type NoveltyJudgeOutput = z.infer<typeof NoveltyJudgeOutputSchema>;
+export type NoveltyAdversaryOutput = z.infer<typeof NoveltyAdversaryOutputSchema>;
+export type NoveltyDetail = z.infer<typeof NoveltyDetailSchema>;
 export type VerifiedPattern = z.infer<typeof VerifiedPatternSchema>;

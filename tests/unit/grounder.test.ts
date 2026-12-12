@@ -309,6 +309,12 @@ describe("minePatterns retry & GroundingFailureError", () => {
       modelId: "anthropic:claude-sonnet-4-5",
       budget: new BudgetLedger(2.0),
       llmCall: (async (params) => {
+        if (params.stage === "semantic_grounder") {
+          return {
+            object: { verdict: "implements", justification: "Cited code implements the claimed mechanism." },
+            cost: { stage: "semantic_grounder", model: "anthropic:claude-sonnet-4-5", inputTokens: 100, outputTokens: 50, costUsd: 0.001, durationMs: 10 },
+          };
+        }
         calls += 1;
         if (calls === 2 && params.prompt.includes("PREVIOUS EXTRACTION HAD GROUNDING ERRORS")) {
           sawFeedback = true;
@@ -358,7 +364,13 @@ describe("minePatterns retry & GroundingFailureError", () => {
       analysisRoot: fixtureDir,
       modelId: "anthropic:claude-sonnet-4-5",
       budget: new BudgetLedger(2.0),
-      llmCall: (async () => {
+      llmCall: (async (params) => {
+        if (params.stage === "semantic_grounder") {
+          return {
+            object: { verdict: "implements", justification: "Cited code implements the claimed mechanism." },
+            cost: { stage: "semantic_grounder", model: "anthropic:claude-sonnet-4-5", inputTokens: 100, outputTokens: 50, costUsd: 0.001, durationMs: 10 },
+          };
+        }
         calls += 1;
         const patterns =
           calls === 1
