@@ -28,6 +28,15 @@ export const PartialOverlapPatternLogSchema = z.object({
 
 export const GroundingModeSchema = z.enum(["verified_disk", "ungrounded_notes"]);
 
+/** Effective Stage 2 signal budgets for the run, recorded for comparability. */
+export const SignalBudgetsReportSchema = z.object({
+  total: z.number().int().positive(),
+  commits: z.number().int().nonnegative(),
+  tests: z.number().int().nonnegative(),
+  docs: z.number().int().nonnegative(),
+  maxFiles: z.number().int().positive(),
+});
+
 export const UpdateHistoryEntrySchema = z.object({
   fromSha: z.string(),
   toSha: z.string(),
@@ -56,6 +65,7 @@ export const DistillReportSchema = z.object({
   profile: RepoProfileSchema,
   outputPath: z.string(),
   groundingMode: GroundingModeSchema.optional(),
+  signalBudgets: SignalBudgetsReportSchema.optional(),
   minNovelty: z.number().int().min(1).max(5).optional(),
   noveltyGateSkipped: z.boolean().optional(),
   totalCandidatesExtracted: z.number().int().nonnegative(),
@@ -73,6 +83,7 @@ export const DistillReportSchema = z.object({
 });
 
 export type GroundingMode = z.infer<typeof GroundingModeSchema>;
+export type SignalBudgetsReport = z.infer<typeof SignalBudgetsReportSchema>;
 export type StageCost = z.infer<typeof StageCostSchema>;
 export type DroppedPatternLog = z.infer<typeof DroppedPatternLogSchema>;
 export type UpdateHistoryEntry = z.infer<typeof UpdateHistoryEntrySchema>;

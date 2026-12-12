@@ -54,16 +54,29 @@ export const CliScanOrgOptionsSchema = z.object({
   json: z.boolean().default(false),
 });
 
-export const CliRepoOptionsSchema = z.object({
-  mode: z.literal("repo").default("repo"),
-  source: z.string().min(1, "Source repository path or URL is required"),
-  ...SharedOptionsShape,
-  minNovelty: MinNoveltySchema.default(3),
-  maxFiles: z.coerce.number().int().positive().max(100).default(40),
-  maxCommits: z.coerce.number().int().nonnegative().max(50).default(25),
-  dryRun: z.boolean().default(false),
-  update: z.boolean().default(false),
-});
+export const CliRepoOptionsSchema = z
+  .object({
+    mode: z.literal("repo").default("repo"),
+    source: z.string().min(1, "Source repository path or URL is required"),
+    ...SharedOptionsShape,
+    minNovelty: MinNoveltySchema.default(3),
+    maxFiles: z.coerce.number().int().positive().max(1000).default(40),
+    deep: z.boolean().default(false),
+    maxCommits: z.coerce.number().int().nonnegative().max(50).default(25),
+    dryRun: z.boolean().default(false),
+    update: z.boolean().default(false),
+  })
+  .superRefine((val, ctx) => {
+    // The historical --max-files cap (100) still applies outside deep mode;
+    // deep raises the signal budget, so larger file counts stay bounded.
+    if (!val.deep && val.maxFiles > 100) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: "--max-files above 100 requires --deep.",
+        path: ["maxFiles"],
+      });
+    }
+  });
 
 export const CliFromFindingsOptionsSchema = z
   .object({
@@ -364,6 +377,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--reconfigure", "Re-run interactive Codex setup before executing", false)
     .option("--max-budget <usd>", "Hard USD cap", "10.00")
     .option("--max-files <n>", "Maximum source files included in SignalBundle", "40")
+    .option("--deep", "Deep accuracy-first signal budgets (240K tokens; default --max-files 160)", false)
     .option("--max-commits <n>", "Maximum high-signal git diffs included in SignalBundle", "25")
     .option("--git-depth <n>", "Shallow clone depth for remote repositories", "150")
     .option("--min-novelty <1-5>", "Minimum novelty score (1-5) required to keep a pattern (default: 3)")
@@ -381,6 +395,8 @@ export function parseCliArgs(argv: string[]): CliOptions {
       const modelExplicit = cmd.getOptionValueSource("model") === "cli";
       const judgeModelExplicit = cmd.getOptionValueSource("judgeModel") === "cli";
       const publishExplicit = cmd.getOptionValueSource("publish") === "cli";
+      const deep = Boolean(opts.deep);
+      const maxFilesExplicit = cmd.getOptionValueSource("maxFiles") === "cli";
       const rawOpts: Record<string, unknown> = {
         mode: "repo",
         source,
@@ -395,7 +411,9 @@ export function parseCliArgs(argv: string[]): CliOptions {
         judgeReasoning: opts.judgeReasoning,
         reconfigure: Boolean(opts.reconfigure),
         maxBudget: opts.maxBudget,
-        maxFiles: opts.maxFiles,
+        // Deep raises the default file cap; an explicit --max-files wins.
+        maxFiles: deep && !maxFilesExplicit ? 160 : opts.maxFiles,
+        deep,
         maxCommits: opts.maxCommits,
         gitDepth: opts.gitDepth,
         minNovelty: opts.minNovelty,

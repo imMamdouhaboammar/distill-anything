@@ -12,7 +12,7 @@ import { CodexNotFoundError, discoverCodex, type CodexDiscoveryResult } from "..
 import { loadConfig, saveConfig, type DistillConfig, type ReasoningEffort } from "../src/core/config";
 import { InvalidModelError, MissingApiKeyError, parseModelId, validateApiKeys } from "../src/core/llm";
 import { ingestRepository, toKebabSlug, type IngestResult } from "../src/stages/01-ingest";
-import { buildSignalBundle } from "../src/stages/02-signals/bundler";
+import { buildSignalBundle, resolveSignalBudgets } from "../src/stages/02-signals/bundler";
 import { GroundingFailureError, minePatterns, type MiningResult } from "../src/stages/03-miner/extract";
 import { extractPatternsFromFindings } from "../src/stages/03-miner/from-findings";
 import { runNoveltyGate } from "../src/stages/04-novelty/judge";
@@ -31,7 +31,7 @@ import { DiscussError, openSkillDiscussion } from "../src/stages/publish/discuss
 import { runIncrementalUpdate } from "../src/stages/update/incremental";
 import { skippedNoveltyAudit, type VerifiedPattern } from "../src/schemas/novelty";
 import type { RepoProfile } from "../src/schemas/repo-profile";
-import type { DistillReport, DroppedPatternLog, GroundingMode } from "../src/schemas/report";
+import type { DistillReport, DroppedPatternLog, GroundingMode, SignalBudgetsReport } from "../src/schemas/report";
 
 function buildUngroundedProfile(findingsFile: string, nameOverride?: string): RepoProfile {
   const base = basename(findingsFile, extname(findingsFile));
@@ -679,6 +679,7 @@ function writeDistillReport(params: {
   partialOverlapPatterns?: DistillReport["partialOverlapPatterns"];
   keptPatterns?: VerifiedPattern[];
   noveltyGateSkipped?: boolean;
+  signalBudgets?: SignalBudgetsReport;
 }): DistillReport {
   const report: DistillReport = {
     version: "1.0",
@@ -687,6 +688,7 @@ function writeDistillReport(params: {
     profile: params.profile,
     outputPath: params.outSkillDir,
     groundingMode: params.groundingMode,
+    ...(params.signalBudgets ? { signalBudgets: params.signalBudgets } : {}),
     minNovelty: params.minNovelty,
     noveltyGateSkipped: params.noveltyGateSkipped ?? false,
     totalCandidatesExtracted: params.mined.totalCandidatesExtracted,
@@ -717,6 +719,7 @@ type MiningStageResult =
       profile: RepoProfile;
       mined: MiningResult;
       groundingMode: GroundingMode;
+      signalBudgets?: SignalBudgetsReport;
     };
 
 async function runRepoOrFindingsMining(
@@ -747,11 +750,13 @@ async function runRepoOrFindingsMining(
       return { ingest, earlyExitCode: incCode };
     }
     reporter.info("Extracting deterministic signals (AST + Git + Tests)...");
+    const budgets = resolveSignalBudgets(options.deep);
     const bundle = await buildSignalBundle({
       ingest,
       maxFiles: options.maxFiles,
       maxCommits: options.maxCommits,
       gitDepth: options.gitDepth,
+      budgets,
     });
     if (options.dryRun) {
       reporter.printDryRun(bundle, exec.effectiveModel, budget);
@@ -766,7 +771,13 @@ async function runRepoOrFindingsMining(
       codexPath: exec.codexPath,
       budget,
     });
-    return { ingest, profile: bundle.profile, mined, groundingMode: "verified_disk" };
+    return {
+      ingest,
+      profile: bundle.profile,
+      mined,
+      groundingMode: "verified_disk",
+      signalBudgets: { ...budgets, maxFiles: options.maxFiles },
+    };
   }
 
   let ingest: IngestResult | undefined;
@@ -812,6 +823,7 @@ function compileAndWriteSkill(params: {
   kept: VerifiedPattern[];
   dropped: DroppedPatternLog[];
   budget: BudgetLedger;
+  signalBudgets?: SignalBudgetsReport;
 }): DistillReport {
   const files = params.kept.map((vp, idx) => ({
     filename: `${String(idx + 1).padStart(2, "0")}-${vp.pattern.id}.md`,
@@ -854,6 +866,7 @@ function compileAndWriteSkill(params: {
         partialOverlapPatterns,
         keptPatterns: params.kept,
         noveltyGateSkipped: params.kept.some((vp) => vp.audit.status === "skipped"),
+        ...(params.signalBudgets ? { signalBudgets: params.signalBudgets } : {}),
       });
     },
   });
@@ -905,6 +918,7 @@ async function handleDistillMode(
         dropped,
         budget,
         skillIndexTokens: 0,
+        ...(stage.signalBudgets ? { signalBudgets: stage.signalBudgets } : {}),
       });
       reporter.error("Zero patterns survived the Novelty Gate. Wrote distill-report.json.");
       return 4;
@@ -920,6 +934,7 @@ async function handleDistillMode(
       kept,
       dropped,
       budget,
+      ...(stage.signalBudgets ? { signalBudgets: stage.signalBudgets } : {}),
     });
 
     reporter.printReport(report);
