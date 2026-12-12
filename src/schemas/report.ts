@@ -5,6 +5,8 @@ import { BreakageCaseSchema } from "./breakage-proof";
 import { DocConflictFindingSchema } from "./doc-conflicts";
 import { EscalationDetailSchema, NoveltyDetailSchema, NoveltyJudgeOutputSchema, StructuralPrefilterSchema, type VerifiedPattern } from "./novelty";
 import { RepoProfileSchema } from "./repo-profile";
+import { BattleScarSchema } from "./signal-bundle";
+import { CorridorViaSchema } from "./signal-bundle";
 
 export const StageCostSchema = z.object({
   stage: z.enum(["miner", "miner_drilldown", "semantic_grounder", "doc_claims", "doc_conflict", "novelty_baseline", "novelty_adversary", "novelty_judge", "novelty_hint", "breakage_prover", "injection_scan", "eval_repair", "merge_synthesizer", "merge_tensions", "incremental_updater"]),
@@ -91,6 +93,18 @@ export const ClusterGapPassSchema = z.object({
   newGrounded: z.number().int().nonnegative(),
   stillZero: z.boolean(),
   skippedReason: z.literal("budget").optional(),
+});
+
+/** Deep-history hotspot summary recorded when git mining runs. */
+export const GitHistoryReportSchema = z.object({
+  depth: z.number().int().nonnegative(),
+  hotspotFiles: z.array(
+    z.object({
+      path: z.string(),
+      churn: z.number().int().nonnegative(),
+      complexity: z.number().nonnegative(),
+    }),
+  ),
 });
 
 /** Per-cluster mining coverage recorded when clustered mining runs. */
@@ -189,6 +203,14 @@ export const InvariantsDetectedSchema = z.object({
   kinds: z.array(z.string()),
 });
 
+/** Compact execution-corridor record: entrypoint, route, hop count, files. */
+export const CorridorSummarySchema = z.object({
+  entrypoint: z.string(),
+  via: CorridorViaSchema,
+  hops: z.number().int().positive(),
+  filesTouched: z.array(z.string()),
+});
+
 export const DistillReportSchema = z.object({
   version: z.literal("1.0"),
   tool: z.string().optional(),
@@ -197,6 +219,7 @@ export const DistillReportSchema = z.object({
   outputPath: z.string(),
   groundingMode: GroundingModeSchema.optional(),
   signalBudgets: SignalBudgetsReportSchema.optional(),
+  gitHistory: GitHistoryReportSchema.optional(),
   minNovelty: z.number().int().min(1).max(5).optional(),
   noveltyGateSkipped: z.boolean().optional(),
   semanticGroundingSkipped: z.boolean().optional(),
@@ -223,6 +246,10 @@ export const DistillReportSchema = z.object({
   testMiningSkippedForBudget: z.literal(true).optional(),
   drillDown: DrillDownReportSchema.optional(),
   invariantsDetected: InvariantsDetectedSchema.optional(),
+  battleScars: z.array(BattleScarSchema).optional(),
+  graveyardScannedDepth: z.number().int().nonnegative().optional(),
+  /** Execution corridors presented to the miner, when any were traced. */
+  corridors: z.array(CorridorSummarySchema).optional(),
   partialOverlapPatterns: z.array(PartialOverlapPatternLogSchema).optional(),
   mergedFrom: z.array(MergedSourceInfoSchema).optional(),
   /** Cross-repo architectural tensions detected at merge time (additive; absent when none). */
@@ -241,10 +268,12 @@ export type EvalGateReport = z.infer<typeof EvalGateReportSchema>;
 export type EvalRepairRecord = z.infer<typeof EvalRepairRecordSchema>;
 export type SignalBudgetsReport = z.infer<typeof SignalBudgetsReportSchema>;
 export type ClusterGapPass = z.infer<typeof ClusterGapPassSchema>;
+export type GitHistoryReport = z.infer<typeof GitHistoryReportSchema>;
 export type ClusterCoverage = z.infer<typeof ClusterCoverageSchema>;
 export type EvidenceCounts = z.infer<typeof EvidenceCountsSchema>;
 export type DrillDownReport = z.infer<typeof DrillDownReportSchema>;
 export type InvariantsDetected = z.infer<typeof InvariantsDetectedSchema>;
+export type CorridorSummary = z.infer<typeof CorridorSummarySchema>;
 export type StageCost = z.infer<typeof StageCostSchema>;
 export type DroppedPatternLog = z.infer<typeof DroppedPatternLogSchema>;
 export type SemanticGroundingNote = z.infer<typeof SemanticGroundingNoteSchema>;

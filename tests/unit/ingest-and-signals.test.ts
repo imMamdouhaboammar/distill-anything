@@ -458,7 +458,9 @@ describe("Git miner monorepo subpath scoping", () => {
     expect(commits[0]?.subject).toContain("reduce latency");
     // Core-touch bonus (+2.0 over the 4.0 keyword base) proves numstat paths were
     // normalized from repo-relative to analysis-relative coordinates before matching.
-    expect(commits[0]?.score).toBe(6);
+    // The score also carries the hotspot term: this perf commit is itself the
+    // file's only fix-subject touch, adding log(1 + 1) x 1 (no complexity map).
+    expect(commits[0]?.score).toBeCloseTo(6 + Math.log(2), 10);
     expect(commits[0]?.diff).toContain("core-v2");
     expect(commits[0]?.diff).not.toContain("other-v3");
     expect(commits[0]?.diff).not.toContain("other-only-change");
