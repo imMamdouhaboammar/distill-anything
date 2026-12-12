@@ -3,6 +3,7 @@ import { PatternEvolutionEntrySchema, PatternEvolutionSchema, type PatternEvolut
 import { BreakageCaseSchema } from "./breakage-proof";
 import { EscalationDetailSchema, NoveltyDetailSchema, NoveltyJudgeOutputSchema, StructuralPrefilterSchema, type VerifiedPattern } from "./novelty";
 import { RepoProfileSchema } from "./repo-profile";
+import { CorridorViaSchema } from "./signal-bundle";
 
 export const StageCostSchema = z.object({
   stage: z.enum(["miner", "miner_drilldown", "semantic_grounder", "novelty_baseline", "novelty_adversary", "novelty_judge", "novelty_hint", "breakage_prover", "injection_scan", "merge_synthesizer", "incremental_updater"]),
@@ -156,6 +157,14 @@ export const DrillDownReportSchema = z.object({
   ),
 });
 
+/** Compact execution-corridor record: entrypoint, route, hop count, files. */
+export const CorridorSummarySchema = z.object({
+  entrypoint: z.string(),
+  via: CorridorViaSchema,
+  hops: z.number().int().positive(),
+  filesTouched: z.array(z.string()),
+});
+
 export const DistillReportSchema = z.object({
   version: z.literal("1.0"),
   tool: z.string().optional(),
@@ -181,6 +190,8 @@ export const DistillReportSchema = z.object({
   evidenceCounts: EvidenceCountsSchema.optional(),
   testMiningSkippedForBudget: z.literal(true).optional(),
   drillDown: DrillDownReportSchema.optional(),
+  /** Execution corridors presented to the miner, when any were traced. */
+  corridors: z.array(CorridorSummarySchema).optional(),
   partialOverlapPatterns: z.array(PartialOverlapPatternLogSchema).optional(),
   mergedFrom: z.array(MergedSourceInfoSchema).optional(),
   updateHistory: z.array(UpdateHistoryEntrySchema).optional(),
@@ -199,6 +210,7 @@ export type ClusterGapPass = z.infer<typeof ClusterGapPassSchema>;
 export type ClusterCoverage = z.infer<typeof ClusterCoverageSchema>;
 export type EvidenceCounts = z.infer<typeof EvidenceCountsSchema>;
 export type DrillDownReport = z.infer<typeof DrillDownReportSchema>;
+export type CorridorSummary = z.infer<typeof CorridorSummarySchema>;
 export type StageCost = z.infer<typeof StageCostSchema>;
 export type DroppedPatternLog = z.infer<typeof DroppedPatternLogSchema>;
 export type SemanticGroundingNote = z.infer<typeof SemanticGroundingNoteSchema>;

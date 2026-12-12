@@ -154,8 +154,10 @@ export async function buildSignalBundle(params: {
       : prelimCore;
 
   const allFiles = [...core.selected, ...tests, ...docs];
+  // Corridor tokens already came out of the core selection budget; they
+  // are counted here so the bundle total stays honest against the cap.
   const totalTokens =
-    allFiles.reduce((sum, f) => sum + f.tokenCount, 0) + commitsTokens;
+    allFiles.reduce((sum, f) => sum + f.tokenCount, 0) + commitsTokens + core.corridorTokens;
 
   // The skeleton is prompt-side navigation for drill-down fetches; its tokens
   // are accounted on the drill-down calls, not against the signal budgets.
@@ -170,6 +172,7 @@ export async function buildSignalBundle(params: {
     totalTokens,
     files: allFiles,
     commits,
+    ...(core.corridors.length > 0 ? { corridors: core.corridors } : {}),
     ...(skeleton ? { skeleton } : {}),
   };
 }
