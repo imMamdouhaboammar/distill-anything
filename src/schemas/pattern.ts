@@ -25,12 +25,21 @@ export const PatternCategorySchema = z.enum([
 
 export const MaturityTagSchema = z.enum(["production_proven", "experimental_technique"]);
 
+/**
+ * Which evidence class primarily backs a pattern: implementation source
+ * citations, or behavioral contracts asserted by edge-case tests. Optional
+ * so patterns mined before test-evidence mining existed remain valid;
+ * absent means "source". Mining passes always set it explicitly.
+ */
+export const EvidenceClassSchema = z.enum(["source", "test"]);
+
 export const CandidatePatternSchema = z.object({
   id: z.string().regex(/^[a-z0-9]+(?:-[a-z0-9]+)*$/),
   title: z.string().min(8).max(90),
   category: PatternCategorySchema,
   maturityTag: MaturityTagSchema,
   evidenceStatus: z.enum(["seen_explicit", "inferred_from_code"]),
+  evidenceClass: EvidenceClassSchema.optional(),
   problemStatement: z
     .string()
     .min(40)
@@ -71,6 +80,16 @@ export const PatternMiningOutputSchema = z.object({
   patterns: z.array(CandidatePatternSchema).min(1).max(12),
 });
 
+/**
+ * Output of the test-evidence mining pass. Unlike the source pass, zero
+ * patterns is a valid result: a test suite may assert nothing non-obvious,
+ * and forcing at least one candidate would manufacture junk for the
+ * novelty gate to filter.
+ */
+export const TestPatternMiningOutputSchema = z.object({
+  patterns: z.array(CandidatePatternSchema).max(12),
+});
+
 /** Returns each pattern ID that occurs more than once, in order of first repetition. */
 export function findDuplicatePatternIds(ids: readonly string[]): string[] {
   const seen = new Set<string>();
@@ -101,6 +120,8 @@ export function assertUniquePatternIds(ids: readonly string[], context: string):
 }
 
 export type EvidenceCitation = z.infer<typeof EvidenceCitationSchema>;
+export type EvidenceClass = z.infer<typeof EvidenceClassSchema>;
 export type PatternCategory = z.infer<typeof PatternCategorySchema>;
 export type CandidatePattern = z.infer<typeof CandidatePatternSchema>;
 export type PatternMiningOutput = z.infer<typeof PatternMiningOutputSchema>;
+export type TestPatternMiningOutput = z.infer<typeof TestPatternMiningOutputSchema>;

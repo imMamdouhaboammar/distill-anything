@@ -79,7 +79,7 @@ export async function extractPatternsFromFindings(params: FromFindingsParams): P
       return {
         repoDomainSummary: object.repoDomainSummary,
         operatingConstraints: object.operatingConstraints,
-        groundedPatterns: object.patterns,
+        groundedPatterns: object.patterns.map((pattern) => ({ ...pattern, evidenceClass: "source" as const })),
         totalCandidatesExtracted: totalExtracted,
         groundingFailures: 0,
         droppedByGrounder: [],
@@ -89,10 +89,12 @@ export async function extractPatternsFromFindings(params: FromFindingsParams): P
         semanticGroundingSkipped: true,
         // Findings mode has no signal bundle, so no test evidence to corroborate against.
         edgeCaseTests: [],
+        evidenceCounts: { source: object.patterns.length, test: 0 },
+        testCorroborations: [],
       };
     }
 
-    const grounded = groundCandidatePatterns(object.patterns, params.analysisRoot, {
+    const grounded = groundCandidatePatterns(object.patterns.map((pattern) => ({ ...pattern, evidenceClass: "source" as const })), params.analysisRoot, {
       requireSourceCitation: false,
     });
     lastDropped = grounded.dropped;
@@ -122,6 +124,8 @@ export async function extractPatternsFromFindings(params: FromFindingsParams): P
         semanticGroundingNotes: semantic.notes,
         semanticGroundingSkipped: semanticSkipped,
         edgeCaseTests: [],
+        evidenceCounts: { source: semantic.kept.length, test: 0 },
+        testCorroborations: [],
       };
     }
 

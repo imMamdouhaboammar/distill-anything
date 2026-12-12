@@ -65,7 +65,9 @@ export async function verifyPatternsSemantically(params: {
       modelId: params.modelId,
       reasoningEffort: params.reasoningEffort,
       codexPath: params.codexPath,
-      system: systemPrompt,
+      system: pattern.evidenceClass === "test"
+        ? "Evaluate only the observable behavioral contract asserted by the cited tests. Mark implements only when assertions support the contract as stated. A test is not evidence that implementation code works or that tests were run. Mark partial if the candidate claims internal implementation not shown by the asserted behavior."
+        : systemPrompt,
       prompt: buildVerifierPrompt(pattern),
       schema: SemanticGroundingOutputSchema,
       maxOutputTokens: 500,

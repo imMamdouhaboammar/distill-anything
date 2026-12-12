@@ -19,8 +19,20 @@ export class Reporter {
     console.error(`[error] ${message}`);
   }
 
-  printDryRun(bundle: SignalBundle, minerModel: string, budget: BudgetLedger): void {
-    const estCost = budget.estimateCallCost(minerModel, bundle.totalTokens, 4096);
+  printDryRun(
+    bundle: SignalBundle,
+    minerModel: string,
+    budget: BudgetLedger,
+    testMining = true,
+  ): void {
+    let estCost = budget.estimateCallCost(minerModel, bundle.totalTokens, 4096);
+    const testTokens = bundle.files
+      .filter((f) => f.bucket === "edge_case_test")
+      .reduce((sum, f) => sum + f.tokenCount, 0);
+    if (testMining && testTokens > 0) {
+      // Test-evidence pass: one more miner call over the tests bucket.
+      estCost += budget.estimateCallCost(minerModel, testTokens, 4096);
+    }
     if (this.jsonMode) {
       console.log(
         JSON.stringify(

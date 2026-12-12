@@ -155,6 +155,9 @@ export function parsePatternMarkdown(
   rulesByTitle?: Map<string, string>,
   legacySkipped = false,
 ): LoadedSkillPattern {
+  if (md.split(/^## /m, 1)[0]?.includes("- **Evidence Class**: `test`")) {
+    throw new MergeInputError("Merged playbooks do not yet preserve test-derived evidence. Distill the source with --no-test-mining before merging.");
+  }
   const titleMatch = md.match(/^#\s+(.+)$/m);
   const title = titleMatch?.[1]?.trim();
   if (!title) {

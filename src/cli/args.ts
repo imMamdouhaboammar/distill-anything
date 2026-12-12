@@ -68,6 +68,7 @@ export const CliRepoOptionsSchema = z
     maxFiles: z.coerce.number().int().positive().max(1000).default(40),
     deep: z.boolean().default(false),
     clustered: z.boolean().default(false),
+    testMining: z.boolean().default(true),
     maxCommits: z.coerce.number().int().nonnegative().max(50).default(25),
     dryRun: z.boolean().default(false),
     update: z.boolean().default(false),
@@ -358,6 +359,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--eval-gate [mode]", "Run the A/B eval gate over kept patterns: report (default when bare) records model-graded results on whole-skill tasks; strict drops failures and retests survivors")
     .option("--no-semantic-grounding", "Skip semantic verification of patterns against their cited code")
     .option("--no-breakage-proof", "Skip the counterfactual breakage proof for novelty-passing patterns")
+    .option("--no-test-mining", "Skip the test-evidence mining pass over edge-case tests")
     .option("--no-git", "Skip git metadata resolution")
     .option("--publish", "Publish compiled skill to the configured awesome repo (default: enabled)")
     .option("--no-publish", "Skip publishing the compiled skill")
@@ -395,6 +397,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
         thoroughNovelty: Boolean(opts.thoroughNovelty),
         noSemanticGrounding: opts.semanticGrounding === false,
         noBreakageProof: opts.breakageProof === false,
+        testMining: opts.testMining !== false,
         noGit: opts.git === false,
         json: Boolean(opts.json),
       };
