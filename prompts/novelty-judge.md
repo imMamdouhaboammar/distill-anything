@@ -36,6 +36,11 @@ Transferable Rule: {{transferableRule}}
 
 CITED SOURCE EXCERPTS:
 {{citedExcerpts}}
+{{#if gitEvolution}}
+
+GIT EVOLUTION OF CITED FILES (history evidence only — a mechanism that replaced a failing approach or needed repeated fixes may support novelty, but history alone never proves it):
+{{gitEvolution}}
+{{/if}}
 
 ADVERSARIAL STANDARD-PRACTICE CASE (strength {{adversaryStrength}}/5):
 {{adversarialCase}}

@@ -84,6 +84,12 @@ export class Reporter {
     const keptLabel = report.noveltyGateSkipped ? "patterns (novelty not evaluated for one or more)" :
       report.groundingMode === "ungrounded_notes" ? "patterns from unverified source notes" : "verified patterns";
     console.log(`Kept:        ${report.patternsKept} ${keptLabel}`);
+    if (report.evalGate) {
+      const wins = report.evalGate.results.filter((r) => r.verdict === "win").length;
+      const ties = report.evalGate.results.filter((r) => r.verdict === "tie").length;
+      const losses = report.evalGate.results.filter((r) => r.verdict === "lose").length;
+      console.log(`Eval gate:   ${report.evalGate.mode} — ${wins} win, ${ties} tie, ${losses} lose (treatment vs control)`);
+    }
     console.log(`SKILL.md:    ${report.skillIndexTokens} / 1,200 tokens`);
     console.log(`Total Cost:  $${report.totalCostUsd.toFixed(4)}`);
   }
