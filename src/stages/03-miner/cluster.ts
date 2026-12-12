@@ -56,7 +56,7 @@ export function partitionCoreFiles(files: SignalFile[]): FileCluster[] {
   return named;
 }
 
-function normalizedTitleKey(pattern: CandidatePattern): string {
+export function normalizedTitleKey(pattern: CandidatePattern): string {
   return `${pattern.title.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}\p{M}]/gu, "")}|${pattern.category}`;
 }
 

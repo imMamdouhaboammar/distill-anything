@@ -102,6 +102,177 @@ const EXPORT_TYPE_NODES = new Set([
   "struct_specifier",
 ]);
 
+// Control-flow nodes mark a file as containing executable logic. Combined
+// with AST craft nodes they form the logic-density gate that separates
+// type-declaration files from files that actually do something.
+const CONTROL_FLOW_NODE_TYPES = new Set([
+  "if_statement",
+  "for_statement",
+  "for_in_statement",
+  "while_statement",
+  "do_statement",
+  "switch_statement",
+  "switch_expression",
+  "try_statement",
+  "catch_clause",
+  "conditional_expression",
+  "throw_statement",
+  "if_expression",
+  "for_expression",
+  "while_expression",
+  "loop_expression",
+  "match_expression",
+  "try_expression",
+  "select_statement",
+  "go_statement",
+  "with_statement",
+]);
+
+// Containers whose nested function definitions count as methods.
+const CLASS_CONTAINER_NODES = new Set([
+  "class_declaration",
+  "class_definition",
+  "class_specifier",
+  "struct_specifier",
+  "struct_item",
+  "impl_item",
+  "trait_item",
+]);
+
+// Containers whose name is itself callable (`new Engine()`, `Thing()`).
+const CALLABLE_CONTAINER_NODES = new Set([
+  "class_declaration",
+  "class_definition",
+  "class_specifier",
+  "struct_specifier",
+  "struct_item",
+]);
+
+const CALL_NODE_TYPES = new Set(["call_expression", "new_expression", "call"]);
+
+const FUNCTION_VALUE_NODES = new Set(["arrow_function", "function_expression", "generator_function"]);
+
+type SymbolKind = "fn" | "method";
+
+function symbolKey(kind: SymbolKind, name: string): string {
+  return `${kind}:${name}`;
+}
+
+/** Name of a C++ function_definition, unwrapping its declarator chain. */
+function cppFunctionName(node: SyntaxNode, inClass: boolean): { name: string; kind: SymbolKind } | undefined {
+  let decl = node.childForFieldName("declarator");
+  while (
+    decl &&
+    (decl.type === "pointer_declarator" || decl.type === "reference_declarator" || decl.type === "parenthesized_declarator")
+  ) {
+    decl = decl.childForFieldName("declarator") ?? decl.namedChild(0);
+  }
+  if (decl?.type !== "function_declarator") return;
+  const inner = decl.childForFieldName("declarator");
+  if (!inner) return;
+  if (inner.type === "identifier" || inner.type === "field_identifier") {
+    return { name: inner.text, kind: inClass ? "method" : "fn" };
+  }
+  if (inner.type === "qualified_identifier") {
+    const name = inner.childForFieldName("name");
+    if (name) return { name: name.text, kind: "method" };
+  }
+  if (inner.type === "destructor_name") {
+    const name = inner.namedChild(0);
+    if (name) return { name: name.text, kind: "method" };
+  }
+}
+
+/** The callable symbol a definition node introduces, if any. */
+function definitionOf(
+  node: SyntaxNode,
+  language: string,
+  inClass: boolean,
+): { name: string; kind: SymbolKind } | undefined {
+  const named = (kind: SymbolKind) => {
+    const name = node.childForFieldName("name")?.text;
+    return name ? { name, kind } : undefined;
+  };
+  switch (node.type) {
+    case "function_declaration":
+    case "generator_function_declaration":
+      return named("fn");
+    case "function_definition":
+      return language === "cpp" || language === "cuda" ? cppFunctionName(node, inClass) : named(inClass ? "method" : "fn");
+    case "function_item":
+      return named(inClass ? "method" : "fn");
+    case "method_declaration":
+    case "method_definition":
+      return named("method");
+    case "variable_declarator": {
+      const value = node.childForFieldName("value");
+      const name = node.childForFieldName("name");
+      if (value && FUNCTION_VALUE_NODES.has(value.type) && name?.type === "identifier") {
+        return { name: name.text, kind: "fn" };
+      }
+      return;
+    }
+    case "public_field_definition":
+    case "property_definition": {
+      const value = node.childForFieldName("value");
+      const name = node.childForFieldName("name");
+      if (value && FUNCTION_VALUE_NODES.has(value.type) && name) {
+        return { name: name.text, kind: "method" };
+      }
+      return;
+    }
+  }
+}
+
+/** Callee symbol named by a call's function expression, resolved by name only. */
+function calleeFromFunctionNode(fnNode: SyntaxNode): { name: string; kind: SymbolKind } | undefined {
+  switch (fnNode.type) {
+    case "identifier":
+      return { name: fnNode.text, kind: "fn" };
+    case "member_expression": {
+      const property = fnNode.childForFieldName("property");
+      return property ? { name: property.text, kind: "method" } : undefined;
+    }
+    case "attribute": {
+      const attribute = fnNode.childForFieldName("attribute");
+      return attribute ? { name: attribute.text, kind: "method" } : undefined;
+    }
+    case "field_expression": {
+      const field = fnNode.childForFieldName("field");
+      return field ? { name: field.text, kind: "method" } : undefined;
+    }
+    case "scoped_identifier": {
+      const name = fnNode.childForFieldName("name");
+      return name ? { name: name.text, kind: "method" } : undefined;
+    }
+    case "selector_expression": {
+      const field = fnNode.childForFieldName("field");
+      return field ? { name: field.text, kind: "method" } : undefined;
+    }
+    case "qualified_identifier":
+    case "template_function": {
+      const name = fnNode.childForFieldName("name");
+      return name ? calleeFromFunctionNode(name) : undefined;
+    }
+    case "parenthesized_expression": {
+      const inner = fnNode.namedChild(0);
+      return inner ? calleeFromFunctionNode(inner) : undefined;
+    }
+  }
+}
+
+function calleeOf(node: SyntaxNode): { name: string; kind: SymbolKind } | undefined {
+  if (node.type === "new_expression") {
+    const ctor = node.childForFieldName("constructor");
+    if (!ctor) return;
+    const callee = calleeFromFunctionNode(ctor);
+    // Constructors resolve against callable class names, registered as fns.
+    return callee ? { name: callee.name, kind: "fn" } : undefined;
+  }
+  const fnNode = node.childForFieldName("function");
+  return fnNode ? calleeFromFunctionNode(fnNode) : undefined;
+}
+
 function quotedSpecifier(node: SyntaxNode | null | undefined): string | undefined {
   if (!node || node.hasError()) return;
   const raw = node.text;
@@ -441,33 +612,79 @@ function resolveInternalImport(
   return null;
 }
 
-function inspectAst(root: SyntaxNode, language: string): { craftNodes: number; exportedTypes: number; imports: string[] } {
+interface AstInspection {
+  craftNodes: number;
+  exportedTypes: number;
+  controlFlowNodes: number;
+  imports: string[];
+  /** Symbol key ("fn:name" / "method:name") -> callee symbol keys called in its body. */
+  definitions: Map<string, Set<string>>;
+  /** Callee symbol keys invoked outside any definition (module top level). */
+  topLevelCallees: Set<string>;
+}
+
+function inspectAst(root: SyntaxNode, language: string): AstInspection {
   const imports: string[] = [];
   let craftNodes = 0;
   let exportedTypes = 0;
-  const stack: SyntaxNode[] = [root];
-  while (stack.length > 0) {
-    const node = stack.pop()!;
+  let controlFlowNodes = 0;
+  const definitions = new Map<string, Set<string>>();
+  const topLevelCallees = new Set<string>();
+
+  const ensureDef = (key: string): Set<string> => {
+    let callees = definitions.get(key);
+    if (!callees) {
+      callees = new Set();
+      definitions.set(key, callees);
+    }
+    return callees;
+  };
+
+  // Explicit stack keeps deep ASTs independent of the JS call stack.
+  const pending: Array<{ node: SyntaxNode; currentDef: string | null; inClass: boolean }> = [
+    { node: root, currentDef: null, inClass: false },
+  ];
+  while (pending.length > 0) {
+    const { node, currentDef, inClass } = pending.pop()!;
     const spec = importSpecifier(node, language);
     if (spec) imports.push(spec);
     if (CRAFT_NODE_TYPES.has(node.type)) craftNodes += 1;
     if (EXPORT_TYPE_NODES.has(node.type)) exportedTypes += 1;
-    for (let i = 0; i < node.namedChildCount; i++) {
+    if (CONTROL_FLOW_NODE_TYPES.has(node.type)) controlFlowNodes += 1;
+
+    let defKey = currentDef;
+    let classCtx = inClass;
+    if (CLASS_CONTAINER_NODES.has(node.type)) {
+      classCtx = true;
+      if (CALLABLE_CONTAINER_NODES.has(node.type)) {
+        const className = node.childForFieldName("name")?.text;
+        if (className) ensureDef(symbolKey("fn", className));
+      }
+    }
+    const def = definitionOf(node, language, inClass);
+    if (def) {
+      defKey = symbolKey(def.kind, def.name);
+      ensureDef(defKey);
+    }
+    if (CALL_NODE_TYPES.has(node.type)) {
+      const callee = calleeOf(node);
+      if (callee) {
+        const key = symbolKey(callee.kind, callee.name);
+        if (defKey) ensureDef(defKey).add(key);
+        else topLevelCallees.add(key);
+      }
+    }
+
+    for (let i = node.namedChildCount - 1; i >= 0; i--) {
       const child = node.namedChild(i);
-      if (child) stack.push(child);
+      if (child) pending.push({ node: child, currentDef: defKey, inClass: classCtx });
     }
   }
-  return { craftNodes, exportedTypes, imports };
+  return { craftNodes, exportedTypes, controlFlowNodes, imports, definitions, topLevelCallees };
 }
 
-function smartTruncateFile(content: string, maxTokens: number): { numbered: string; truncated: boolean } {
-  const fullNumbered = formatNumberedLines(content);
-  if (countTokens(fullNumbered) <= maxTokens) {
-    return { numbered: fullNumbered, truncated: false };
-  }
-
-  const lines = content.replace(/\r\n/g, "\n").split("\n");
-  const width = Math.max(4, String(lines.length).length);
+/** Line indices smart truncation always keeps: file header + type/class signatures with context. */
+function signatureKeepIndices(lines: string[]): Set<number> {
   const keepIndices = new Set<number>();
 
   // Keep file header (first 40 lines)
@@ -482,7 +699,12 @@ function smartTruncateFile(content: string, maxTokens: number): { numbered: stri
       }
     }
   }
+  return keepIndices;
+}
 
+/** Renders kept lines with true 1-indexed numbers and elision markers between gaps. */
+function renderKeptLines(lines: string[], keepIndices: Set<number>): string {
+  const width = Math.max(4, String(lines.length).length);
   const out: string[] = [];
   let elidingFrom: number | null = null;
 
@@ -500,10 +722,264 @@ function smartTruncateFile(content: string, maxTokens: number): { numbered: stri
   if (elidingFrom !== null) {
     out.push(`/* [elided lines ${elidingFrom}-${lines.length}] */`);
   }
+  return out.join("\n");
+}
 
-  const joined = out.join("\n");
+function smartTruncateFile(content: string, maxTokens: number): { numbered: string; truncated: boolean } {
+  const fullNumbered = formatNumberedLines(content);
+  if (countTokens(fullNumbered) <= maxTokens) {
+    return { numbered: fullNumbered, truncated: false };
+  }
+
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  const joined = renderKeptLines(lines, signatureKeepIndices(lines));
   const finalTrunc = truncateToTokens(joined, maxTokens);
   return { numbered: finalTrunc.text, truncated: true };
+}
+
+interface FileCallData {
+  definitions: Map<string, Set<string>>;
+  topLevelCallees: Set<string>;
+}
+
+/**
+ * Per-file call depth: the longest in-repo call chain hanging below any
+ * symbol the file defines (its downstream height in the call graph).
+ *
+ * Resolution is an approximation for ranking, not program analysis:
+ * resolve a local or uniquely imported symbol, never all repo-wide names.
+ * Ignore ambiguous and unresolved calls. Cycles omit DFS back edges.
+ */
+function computeFileCallDepths(
+  callData: Map<string, FileCallData>,
+  resolvedImports: Map<string, Set<string>>,
+): Map<string, number> {
+  const nodeKey = (file: string, symbol: string) => `${file}|${symbol}`;
+  const resolvedCalls = new Map<string, Map<string, string | undefined>>();
+  const resolve = (callerFile: string, calleeKey: string): string | undefined => {
+    let cache = resolvedCalls.get(callerFile);
+    if (!cache) resolvedCalls.set(callerFile, (cache = new Map()));
+    if (cache.has(calleeKey)) return cache.get(calleeKey);
+    let match: string | undefined;
+    if (callData.get(callerFile)?.definitions.has(calleeKey)) {
+      match = nodeKey(callerFile, calleeKey);
+    } else {
+      for (const imported of resolvedImports.get(callerFile) ?? []) {
+        if (!callData.get(imported)?.definitions.has(calleeKey)) continue;
+        if (match !== undefined) {
+          match = undefined;
+          break;
+        }
+        match = nodeKey(imported, calleeKey);
+      }
+    }
+    cache.set(calleeKey, match);
+    return match;
+  };
+
+  const graph = new Map<string, Set<string>>();
+  const addEdges = (from: string, callerFile: string, calleeKeys: Set<string>) => {
+    let edges = graph.get(from);
+    if (!edges) {
+      edges = new Set();
+      graph.set(from, edges);
+    }
+    for (const calleeKey of calleeKeys) {
+      const target = resolve(callerFile, calleeKey);
+      if (target) edges.add(target);
+    }
+  };
+  for (const [file, data] of callData) {
+    for (const [key, calleeKeys] of data.definitions) {
+      addEdges(nodeKey(file, key), file, calleeKeys);
+    }
+    if (data.topLevelCallees.size > 0) {
+      addEdges(nodeKey(file, "top:"), file, data.topLevelCallees);
+    }
+  }
+
+  const memo = new Map<string, number>();
+  const active = new Set<string>();
+  const targets = (node: string) => [...(graph.get(node) ?? [])].sort();
+  const orderedNodes = [...graph.keys()].sort();
+  for (const root of orderedNodes) {
+    if (memo.has(root)) continue;
+    const stack = [{ node: root, callees: targets(root), index: 0, best: 0 }];
+    active.add(root);
+    while (stack.length > 0) {
+      const frame = stack[stack.length - 1]!;
+      const callee = frame.callees[frame.index++];
+      if (callee === undefined) {
+        memo.set(frame.node, frame.best);
+        active.delete(frame.node);
+        stack.pop();
+        const parent = stack[stack.length - 1];
+        if (parent) parent.best = Math.max(parent.best, 1 + frame.best);
+        continue;
+      }
+      if (active.has(callee)) continue;
+      const depth = memo.get(callee);
+      if (depth !== undefined) {
+        frame.best = Math.max(frame.best, 1 + depth);
+      } else {
+        active.add(callee);
+        stack.push({ node: callee, callees: targets(callee), index: 0, best: 0 });
+      }
+    }
+  }
+
+  const depths = new Map<string, number>();
+  for (const node of orderedNodes) {
+    const depth = memo.get(node) ?? 0;
+    const file = node.slice(0, node.lastIndexOf("|"));
+    depths.set(file, Math.max(depths.get(file) ?? 0, depth));
+  }
+  return depths;
+}
+
+const FUNCTION_NODE_TYPES = new Set([
+  "function_declaration",
+  "generator_function_declaration",
+  "function_expression",
+  "arrow_function",
+  "method_definition",
+  "function_definition",
+  "function_item",
+  "method_declaration",
+]);
+
+const BRANCH_NODE_TYPES = new Set([
+  "if_statement",
+  "if_expression",
+  "for_statement",
+  "for_in_statement",
+  "for_expression",
+  "while_statement",
+  "while_expression",
+  "do_statement",
+  "loop_expression",
+  "switch_statement",
+  "switch_expression",
+  "conditional_expression",
+  "ternary_expression",
+  "catch_clause",
+  "except_clause",
+  "match_expression",
+  "match_arm",
+  "select_statement",
+  "case_statement",
+]);
+
+interface FunctionSpan {
+  startLine: number;
+  endLine: number;
+  complexity: number;
+}
+
+/** Each branch belongs to its nearest enclosing function. Visit every AST node once. */
+function collectFunctions(root: SyntaxNode): FunctionSpan[] {
+  const spans: FunctionSpan[] = [];
+  const stack: Array<{ node: SyntaxNode; owner?: FunctionSpan | undefined }> = [{ node: root }];
+  while (stack.length > 0) {
+    const { node, owner: parent } = stack.pop()!;
+    let owner = parent;
+    if (FUNCTION_NODE_TYPES.has(node.type)) {
+      owner = { startLine: node.startPosition.row, endLine: node.endPosition.row, complexity: 1 };
+      spans.push(owner);
+    } else if (owner && (BRANCH_NODE_TYPES.has(node.type)
+      || node.type === "&&" || node.type === "||" || node.type === "and" || node.type === "or")) {
+      owner.complexity++;
+    }
+    for (let i = node.childCount - 1; i >= 0; i--) {
+      const child = node.child(i);
+      if (child) stack.push({ node: child, owner });
+    }
+  }
+  return spans;
+}
+
+/**
+ * Chunks an oversized file to its highest-complexity functions under the cap,
+ * keeping the signature context smart truncation keeps. Returns null when the
+ * file has no parseable functions or none fit (caller falls back).
+ */
+async function chunkOversizedFile(
+  file: DiscoveredFile,
+  maxTokens: number,
+): Promise<{ numbered: string; functionsKept: number } | null> {
+  const lang = await getLanguage(file.language);
+  if (!lang) return null;
+
+  const parser = new Parser();
+  try {
+    parser.setLanguage(lang);
+    const tree = parser.parse(file.content);
+    if (!tree) return null;
+    try {
+      const functions = collectFunctions(tree.rootNode);
+      if (functions.length === 0) return null;
+      // Highest complexity first; ties break toward earlier lines (deterministic).
+      functions.sort((a, b) => b.complexity - a.complexity || a.startLine - b.startLine);
+
+      const lines = file.content.replace(/\r\n/g, "\n").split("\n");
+      const keep = signatureKeepIndices(lines);
+      // Incremental token accounting: rendering + tokenizing per candidate is
+      // quadratic on function-dense files, so price each rendered line once.
+      const width = Math.max(4, String(lines.length).length);
+      const lineCosts = lines.map((line, i) => countTokens(`${String(i + 1).padStart(width, "0")} | ${line}`) + 1);
+      let usedTokens = 0;
+      for (const idx of keep) usedTokens += lineCosts[idx] ?? 0;
+
+      const keptFunctions: FunctionSpan[] = [];
+      for (const fn of functions) {
+        let added = 0;
+        for (let i = fn.startLine; i <= fn.endLine && i < lines.length; i++) {
+          if (!keep.has(i)) added += lineCosts[i] ?? 0;
+        }
+        if (added > 0 && usedTokens + added <= maxTokens) {
+          for (let i = fn.startLine; i <= fn.endLine && i < lines.length; i++) keep.add(i);
+          usedTokens += added;
+          keptFunctions.push(fn);
+        }
+      }
+      if (keptFunctions.length === 0) return null;
+
+      // The estimates omit elision markers. Bound final work even if many
+      // small chunks fit the estimate but not the actual rendered budget.
+      const numbered = renderKeptLines(lines, keep);
+      if (countTokens(numbered) <= maxTokens) return { numbered, functionsKept: keptFunctions.length };
+      const top = keptFunctions[0]!;
+      const topOnly = signatureKeepIndices(lines);
+      for (let i = top.startLine; i <= top.endLine && i < lines.length; i++) topOnly.add(i);
+      const reduced = renderKeptLines(lines, topOnly);
+      return countTokens(reduced) <= maxTokens ? { numbered: reduced, functionsKept: 1 } : null;
+    } finally {
+      tree.delete();
+    }
+  } finally {
+    parser.delete();
+  }
+}
+
+interface PreparedCoreContent {
+  numbered: string;
+  truncated: boolean;
+  inclusion: "whole" | "chunked" | "signature_truncated";
+  functionsKept?: number;
+}
+
+/** Whole file under the cap; deepest functions when over it; smart truncation as fallback. */
+async function prepareCoreFileContent(file: DiscoveredFile, maxTokens: number): Promise<PreparedCoreContent> {
+  const fullNumbered = formatNumberedLines(file.content);
+  if (countTokens(fullNumbered) <= maxTokens) {
+    return { numbered: fullNumbered, truncated: false, inclusion: "whole" };
+  }
+  const chunked = await chunkOversizedFile(file, maxTokens);
+  if (chunked) {
+    return { numbered: chunked.numbered, truncated: true, inclusion: "chunked", functionsKept: chunked.functionsKept };
+  }
+  const fallback = smartTruncateFile(file.content, maxTokens);
+  return { numbered: fallback.numbered, truncated: fallback.truncated, inclusion: fallback.truncated ? "signature_truncated" : "whole" };
 }
 
 /** Builds AST & dependency fan-in graph and selects top core architecture files. */
@@ -524,7 +1000,12 @@ export async function extractCoreArchitectureFiles(params: {
 
   await ensureParserInit();
   const parser = new Parser();
-  const fileStats = new Map<string, { craftNodes: number; exportedTypes: number }>();
+  const fileStats = new Map<
+    string,
+    { craftNodes: number; exportedTypes: number; controlFlowNodes: number }
+  >();
+  const callData = new Map<string, FileCallData>();
+  const resolvedImports = new Map<string, Set<string>>();
   try {
     for (const file of sourceFiles) {
       const lang = await getLanguage(file.language);
@@ -533,16 +1014,25 @@ export async function extractCoreArchitectureFiles(params: {
       const tree = parser.parse(file.content);
       if (!tree) continue;
       try {
-        const { imports, craftNodes, exportedTypes } = inspectAst(tree.rootNode, file.language);
-        fileStats.set(file.relPath, { craftNodes, exportedTypes });
+        const inspection = inspectAst(tree.rootNode, file.language);
+        fileStats.set(file.relPath, {
+          craftNodes: inspection.craftNodes,
+          exportedTypes: inspection.exportedTypes,
+          controlFlowNodes: inspection.controlFlowNodes,
+        });
+        callData.set(file.relPath, {
+          definitions: inspection.definitions,
+          topLevelCallees: inspection.topLevelCallees,
+        });
         const seenTargets = new Set<string>();
-        for (const spec of imports) {
+        for (const spec of inspection.imports) {
           const target = resolveInternalImport(file.relPath, spec, file.language, resolverCtx);
           if (target && target !== file.relPath && !seenTargets.has(target)) {
             seenTargets.add(target);
             fanInCount.set(target, (fanInCount.get(target) ?? 0) + 1);
           }
         }
+        resolvedImports.set(file.relPath, seenTargets);
       } finally {
         tree.delete();
       }
@@ -551,9 +1041,25 @@ export async function extractCoreArchitectureFiles(params: {
     parser.delete();
   }
 
-  const scored: Array<{ file: DiscoveredFile; score: number; fanIn: number }> = [];
+  const fileCallDepths = computeFileCallDepths(callData, resolvedImports);
+
+  const scored: Array<{
+    file: DiscoveredFile;
+    score: number;
+    fanIn: number;
+    craftDensity: number;
+    callDepth: number;
+    exportedTypes: number;
+    typePenalty: number;
+    boilerplatePenalty: number;
+  }> = [];
   for (const f of sourceFiles) {
-    let { craftNodes, exportedTypes } = fileStats.get(f.relPath) ?? { craftNodes: 0, exportedTypes: 0 };
+    const stats = fileStats.get(f.relPath) ?? { craftNodes: 0, exportedTypes: 0, controlFlowNodes: 0 };
+    let craftNodes = stats.craftNodes;
+    const exportedTypes = stats.exportedTypes;
+    // Logic density is AST-derived only (control flow + craft nodes);
+    // keyword-regex craft hits below feed craftDensity, not this gate.
+    const logicNodes = stats.controlFlowNodes + stats.craftNodes;
     const regex = CRAFT_KEYWORDS[f.language];
     if (regex) {
       craftNodes += f.content.match(regex)?.length ?? 0;
@@ -564,6 +1070,7 @@ export async function extractCoreArchitectureFiles(params: {
 
     const fanIn = fanInCount.get(f.relPath) ?? 0;
     const craftDensity = f.loc > 0 ? (craftNodes / f.loc) * 100 : 0;
+    const callDepth = fileCallDepths.get(f.relPath) ?? 0;
 
     let boilerplatePenalty = 0;
     const nonEmptyLines = f.content.split("\n").filter((l) => l.trim().length > 0);
@@ -581,13 +1088,31 @@ export async function extractCoreArchitectureFiles(params: {
       boilerplatePenalty = Math.max(boilerplatePenalty, 30.0);
     }
 
+    // Exported types only signal architecture when the file also contains
+    // logic. Type-declaration files (several exported types, no control
+    // flow or craft nodes) are penalized instead of rewarded; files with
+    // real logic keep a reduced type bonus.
+    const isTypeOnly = exportedTypes >= 3 && logicNodes === 0;
+    const typePenalty = isTypeOnly ? 3.0 : 0;
+    const typeTerm = isTypeOnly ? -typePenalty : 0.75 * Math.log(1 + exportedTypes);
+
     const score =
       3.0 * Math.log(1 + fanIn) +
       2.0 * Math.min(craftDensity, 10) +
-      1.5 * Math.log(1 + exportedTypes) -
+      2.0 * Math.log(1 + callDepth) +
+      typeTerm -
       0.5 * boilerplatePenalty;
 
-    scored.push({ file: f, score, fanIn });
+    scored.push({
+      file: f,
+      score,
+      fanIn,
+      craftDensity,
+      callDepth,
+      exportedTypes,
+      typePenalty,
+      boilerplatePenalty,
+    });
   }
 
   scored.sort((a, b) => b.score - a.score);
@@ -602,8 +1127,8 @@ export async function extractCoreArchitectureFiles(params: {
     if (remaining < 300) break;
 
     const perFileCap = Math.min(remaining, 4000);
-    const { numbered, truncated } = smartTruncateFile(item.file.content, perFileCap);
-    const tokenCount = countTokens(numbered);
+    const prepared = await prepareCoreFileContent(item.file, perFileCap);
+    const tokenCount = countTokens(prepared.numbered);
     if (tokenCount <= 0) continue;
 
     selected.push({
@@ -612,9 +1137,19 @@ export async function extractCoreArchitectureFiles(params: {
       language: item.file.language,
       score: item.score,
       fanIn: item.fanIn,
+      scoreBreakdown: {
+        fanIn: item.fanIn,
+        craftDensity: item.craftDensity,
+        callDepth: item.callDepth,
+        exportedTypes: item.exportedTypes,
+        typePenalty: item.typePenalty,
+        boilerplatePenalty: item.boilerplatePenalty,
+      },
       tokenCount,
-      truncated,
-      numberedContent: numbered,
+      truncated: prepared.truncated,
+      numberedContent: prepared.numbered,
+      inclusion: prepared.inclusion,
+      ...(prepared.functionsKept !== undefined ? { functionsKept: prepared.functionsKept } : {}),
     });
     coreFilePaths.add(item.file.relPath);
     usedTokens += tokenCount;
