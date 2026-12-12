@@ -10,6 +10,10 @@ export const SignalFileSchema = z.object({
   tokenCount: z.number().int().positive(),
   truncated: z.boolean(),
   numberedContent: z.string(),
+  /** How the file entered the bundle: whole, or chunked to its deepest functions. */
+  inclusion: z.enum(["whole", "chunked"]).optional(),
+  /** Number of function bodies kept when inclusion is "chunked". */
+  functionsKept: z.number().int().nonnegative().optional(),
 });
 
 export const SignalCommitSchema = z.object({

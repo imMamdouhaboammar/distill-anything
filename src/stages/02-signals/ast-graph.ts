@@ -460,14 +460,8 @@ function inspectAst(root: SyntaxNode, language: string): { craftNodes: number; e
   return { craftNodes, exportedTypes, imports };
 }
 
-function smartTruncateFile(content: string, maxTokens: number): { numbered: string; truncated: boolean } {
-  const fullNumbered = formatNumberedLines(content);
-  if (countTokens(fullNumbered) <= maxTokens) {
-    return { numbered: fullNumbered, truncated: false };
-  }
-
-  const lines = content.replace(/\r\n/g, "\n").split("\n");
-  const width = Math.max(4, String(lines.length).length);
+/** Line indices smart truncation always keeps: file header + type/class signatures with context. */
+function signatureKeepIndices(lines: string[]): Set<number> {
   const keepIndices = new Set<number>();
 
   // Keep file header (first 40 lines)
@@ -482,7 +476,12 @@ function smartTruncateFile(content: string, maxTokens: number): { numbered: stri
       }
     }
   }
+  return keepIndices;
+}
 
+/** Renders kept lines with true 1-indexed numbers and elision markers between gaps. */
+function renderKeptLines(lines: string[], keepIndices: Set<number>): string {
+  const width = Math.max(4, String(lines.length).length);
   const out: string[] = [];
   let elidingFrom: number | null = null;
 
@@ -500,10 +499,186 @@ function smartTruncateFile(content: string, maxTokens: number): { numbered: stri
   if (elidingFrom !== null) {
     out.push(`/* [elided lines ${elidingFrom}-${lines.length}] */`);
   }
+  return out.join("\n");
+}
 
-  const joined = out.join("\n");
+function smartTruncateFile(content: string, maxTokens: number): { numbered: string; truncated: boolean } {
+  const fullNumbered = formatNumberedLines(content);
+  if (countTokens(fullNumbered) <= maxTokens) {
+    return { numbered: fullNumbered, truncated: false };
+  }
+
+  const lines = content.replace(/\r\n/g, "\n").split("\n");
+  const joined = renderKeptLines(lines, signatureKeepIndices(lines));
   const finalTrunc = truncateToTokens(joined, maxTokens);
   return { numbered: finalTrunc.text, truncated: true };
+}
+
+const FUNCTION_NODE_TYPES = new Set([
+  "function_declaration",
+  "generator_function_declaration",
+  "function_expression",
+  "arrow_function",
+  "method_definition",
+  "function_definition",
+  "function_item",
+  "method_declaration",
+]);
+
+const BRANCH_NODE_TYPES = new Set([
+  "if_statement",
+  "if_expression",
+  "for_statement",
+  "for_in_statement",
+  "for_expression",
+  "while_statement",
+  "while_expression",
+  "do_statement",
+  "loop_expression",
+  "switch_statement",
+  "switch_expression",
+  "conditional_expression",
+  "ternary_expression",
+  "catch_clause",
+  "except_clause",
+  "match_expression",
+  "match_arm",
+  "select_statement",
+  "case_statement",
+]);
+
+interface FunctionSpan {
+  startLine: number;
+  endLine: number;
+  complexity: number;
+}
+
+/** Cyclomatic-style complexity: 1 + branch/loop/boolean-operator count in the subtree. */
+function complexityOf(node: SyntaxNode): number {
+  let branches = 0;
+  const stack: SyntaxNode[] = [node];
+  while (stack.length > 0) {
+    const current = stack.pop()!;
+    if (BRANCH_NODE_TYPES.has(current.type)) branches += 1;
+    if (current.type === "&&" || current.type === "||" || current.type === "and" || current.type === "or") {
+      branches += 1;
+    }
+    for (let i = 0; i < current.childCount; i++) {
+      const child = current.child(i);
+      if (child) stack.push(child);
+    }
+  }
+  return 1 + branches;
+}
+
+function collectFunctions(root: SyntaxNode): FunctionSpan[] {
+  const spans: FunctionSpan[] = [];
+  const stack: SyntaxNode[] = [root];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (FUNCTION_NODE_TYPES.has(node.type)) {
+      spans.push({
+        startLine: node.startPosition.row,
+        endLine: node.endPosition.row,
+        complexity: complexityOf(node),
+      });
+    }
+    for (let i = 0; i < node.namedChildCount; i++) {
+      const child = node.namedChild(i);
+      if (child) stack.push(child);
+    }
+  }
+  return spans;
+}
+
+/**
+ * Chunks an oversized file to its highest-complexity functions under the cap,
+ * keeping the signature context smart truncation keeps. Returns null when the
+ * file has no parseable functions or none fit (caller falls back).
+ */
+async function chunkOversizedFile(
+  file: DiscoveredFile,
+  maxTokens: number,
+): Promise<{ numbered: string; functionsKept: number } | null> {
+  const lang = await getLanguage(file.language);
+  if (!lang) return null;
+
+  const parser = new Parser();
+  try {
+    parser.setLanguage(lang);
+    const tree = parser.parse(file.content);
+    if (!tree) return null;
+    try {
+      const functions = collectFunctions(tree.rootNode);
+      if (functions.length === 0) return null;
+      // Highest complexity first; ties break toward earlier lines (deterministic).
+      functions.sort((a, b) => b.complexity - a.complexity || a.startLine - b.startLine);
+
+      const lines = file.content.replace(/\r\n/g, "\n").split("\n");
+      const keep = signatureKeepIndices(lines);
+      // Incremental token accounting: rendering + tokenizing per candidate is
+      // quadratic on function-dense files, so price each rendered line once.
+      const width = Math.max(4, String(lines.length).length);
+      const lineCosts = lines.map((line, i) => countTokens(`${String(i + 1).padStart(width, "0")} | ${line}`) + 1);
+      let usedTokens = 0;
+      for (const idx of keep) usedTokens += lineCosts[idx] ?? 0;
+
+      const keptFunctions: FunctionSpan[] = [];
+      for (const fn of functions) {
+        let added = 0;
+        for (let i = fn.startLine; i <= fn.endLine && i < lines.length; i++) {
+          if (!keep.has(i)) added += lineCosts[i] ?? 0;
+        }
+        if (usedTokens + added <= maxTokens) {
+          for (let i = fn.startLine; i <= fn.endLine && i < lines.length; i++) keep.add(i);
+          usedTokens += added;
+          keptFunctions.push(fn);
+        }
+      }
+      if (keptFunctions.length === 0) return null;
+
+      // Line-cost sums ignore elision markers; verify against the real render
+      // and drop lowest-ranked functions until the cap truly holds.
+      let numbered = renderKeptLines(lines, keep);
+      while (countTokens(numbered) > maxTokens && keptFunctions.length > 0) {
+        const droppedFn = keptFunctions.pop()!;
+        const signatureKeep = signatureKeepIndices(lines);
+        const stillCovered = (idx: number) =>
+          signatureKeep.has(idx) || keptFunctions.some((fn) => idx >= fn.startLine && idx <= fn.endLine);
+        for (let i = droppedFn.startLine; i <= droppedFn.endLine && i < lines.length; i++) {
+          if (!stillCovered(i)) keep.delete(i);
+        }
+        numbered = renderKeptLines(lines, keep);
+      }
+      if (keptFunctions.length === 0) return null;
+      return { numbered, functionsKept: keptFunctions.length };
+    } finally {
+      tree.delete();
+    }
+  } finally {
+    parser.delete();
+  }
+}
+
+interface PreparedCoreContent {
+  numbered: string;
+  truncated: boolean;
+  inclusion: "whole" | "chunked";
+  functionsKept?: number;
+}
+
+/** Whole file under the cap; deepest functions when over it; smart truncation as fallback. */
+async function prepareCoreFileContent(file: DiscoveredFile, maxTokens: number): Promise<PreparedCoreContent> {
+  const fullNumbered = formatNumberedLines(file.content);
+  if (countTokens(fullNumbered) <= maxTokens) {
+    return { numbered: fullNumbered, truncated: false, inclusion: "whole" };
+  }
+  const chunked = await chunkOversizedFile(file, maxTokens);
+  if (chunked) {
+    return { numbered: chunked.numbered, truncated: true, inclusion: "chunked", functionsKept: chunked.functionsKept };
+  }
+  const fallback = smartTruncateFile(file.content, maxTokens);
+  return { numbered: fallback.numbered, truncated: fallback.truncated, inclusion: "whole" };
 }
 
 /** Builds AST & dependency fan-in graph and selects top core architecture files. */
@@ -602,8 +777,8 @@ export async function extractCoreArchitectureFiles(params: {
     if (remaining < 300) break;
 
     const perFileCap = Math.min(remaining, 4000);
-    const { numbered, truncated } = smartTruncateFile(item.file.content, perFileCap);
-    const tokenCount = countTokens(numbered);
+    const prepared = await prepareCoreFileContent(item.file, perFileCap);
+    const tokenCount = countTokens(prepared.numbered);
     if (tokenCount <= 0) continue;
 
     selected.push({
@@ -613,8 +788,10 @@ export async function extractCoreArchitectureFiles(params: {
       score: item.score,
       fanIn: item.fanIn,
       tokenCount,
-      truncated,
-      numberedContent: numbered,
+      truncated: prepared.truncated,
+      numberedContent: prepared.numbered,
+      inclusion: prepared.inclusion,
+      ...(prepared.functionsKept !== undefined ? { functionsKept: prepared.functionsKept } : {}),
     });
     coreFilePaths.add(item.file.relPath);
     usedTokens += tokenCount;
