@@ -1,4 +1,5 @@
 import type { RepoProfile } from "../../schemas/repo-profile";
+import type { DocConflictFinding } from "../../schemas/doc-conflicts";
 import type { VerifiedPattern } from "../../schemas/novelty";
 import type { GroundingMode } from "../../schemas/report";
 import { formatSourceAttribution } from "../../core/attribution";
@@ -24,11 +25,13 @@ function buildSkillMarkdown(params: {
   maxCellWords?: number;
   includeQuickRules: boolean;
   quickRulesLimit?: number;
+  docConflicts?: DocConflictFinding[] | undefined;
+  conflictLimit?: number;
   unverified?: boolean;
   groundingMode?: GroundingMode;
   semanticGroundingSkipped?: boolean;
 }): string {
-  const { profile, operatingConstraints, patterns, maxCellWords, includeQuickRules, quickRulesLimit, unverified, groundingMode, semanticGroundingSkipped } = params;
+  const { profile, operatingConstraints, patterns, maxCellWords, includeQuickRules, quickRulesLimit, docConflicts, conflictLimit, unverified, groundingMode, semanticGroundingSkipped } = params;
   const topCategories = Array.from(new Set(patterns.map((p) => p.pattern.category))).slice(0, 3).join(", ");
   const constraintsSummary = limitWords(operatingConstraints[0] ?? "high reliability or performance is required", 16);
 
@@ -80,6 +83,22 @@ function buildSkillMarkdown(params: {
     }
   }
 
+  const conflictSlice =
+    conflictLimit !== undefined ? (docConflicts ?? []).slice(0, conflictLimit) : (docConflicts ?? []);
+  if (conflictSlice.length > 0) {
+    lines.push(
+      "",
+      "## Documentation Conflicts",
+      "Potential disagreements, based on bounded excerpts. Verify both sources before relying on either.",
+      "",
+    );
+    for (const finding of conflictSlice) {
+      lines.push(
+        `- Docs claim "${limitWords(finding.docCitation.quote, 24)}" (\`${finding.docCitation.file}:${finding.docCitation.line}\`). Code excerpt \`${limitWords(finding.codeCitation.excerpt, 20)}\` (\`${finding.codeCitation.file}:${finding.codeCitation.line}\`) — ${limitWords(finding.reasoning, 18)}`,
+      );
+    }
+  }
+
   return `${lines.join("\n")}\n`;
 }
 
@@ -88,6 +107,7 @@ export function renderSkillIndex(params: {
   profile: RepoProfile;
   operatingConstraints: string[];
   patterns: VerifiedPattern[];
+  docConflicts?: DocConflictFinding[] | undefined;
   unverified?: boolean;
   groundingMode?: GroundingMode;
   semanticGroundingSkipped?: boolean;
@@ -125,16 +145,35 @@ export function renderSkillIndex(params: {
     }
   }
 
-  // Pass 3: Tighten table cells further if many patterns
-  for (const words of [12, 8]) {
+  // Pass 2b: Trim Documentation Conflicts entries, keeping at least one warning
+  const conflictCount = params.docConflicts?.length ?? 0;
+  for (let limit = conflictCount - 1; limit >= 1; limit--) {
     markdown = buildSkillMarkdown({
       ...params,
-      maxCellWords: words,
+      maxCellWords: 18,
       includeQuickRules: false,
+      conflictLimit: limit,
     });
     const tokens = countTokens(markdown);
     if (tokens <= SKILL_INDEX_HARD_CAP) {
       return { markdown, tokenCount: tokens };
+    }
+  }
+
+  // Pass 3: Tighten table cells further if many patterns; conflicts keep one
+  // entry while it fits, then drop entirely before giving up.
+  for (const words of [12, 8]) {
+    for (const conflictLimit of conflictCount > 0 ? [1, 0] : [0]) {
+      markdown = buildSkillMarkdown({
+        ...params,
+        maxCellWords: words,
+        includeQuickRules: false,
+        conflictLimit,
+      });
+      const tokens = countTokens(markdown);
+      if (tokens <= SKILL_INDEX_HARD_CAP) {
+        return { markdown, tokenCount: tokens };
+      }
     }
   }
 

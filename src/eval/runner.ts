@@ -46,6 +46,8 @@ export interface EvalResult {
     treatmentScore: number;
     treatmentPassed: boolean;
     reasoning: string;
+    /** Bounded excerpt of the treatment output; feeds eval-repair failure transcripts. */
+    treatmentExcerpt: string;
   }>;
 }
 
@@ -156,6 +158,7 @@ ${treatment.text}`;
       treatmentScore: score.treatmentScore,
       treatmentPassed: score.treatmentPassed,
       reasoning: score.reasoning,
+      treatmentExcerpt: treatment.text.slice(0, 1200),
     });
   }
 

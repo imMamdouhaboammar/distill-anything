@@ -38,6 +38,39 @@ export const SignalCommitSchema = z.object({
   diff: z.string(),
 });
 
+export const TypeInvariantKindSchema = z.enum([
+  "state_machine",
+  "phantom_type",
+  "sealed_hierarchy",
+  "validated_newtype",
+]);
+
+export const TypeInvariantSchema = z.object({
+  kind: TypeInvariantKindSchema,
+  name: z.string(),
+  file: z.string(),
+  language: z.string(),
+  line: z.number().int().positive(),
+  /** Verbatim declaration lines starting at `line`, citable like source files. */
+  evidence: z.array(z.string()).min(1),
+  /** Related transition/validation/usage sites with verbatim line text. */
+  sites: z.array(
+    z.object({
+      file: z.string(),
+      line: z.number().int().positive(),
+      text: z.string(),
+    }),
+  ),
+  /** Word-boundary references to the type name across source files. */
+  usageCount: z.number().int().nonnegative(),
+});
+
+export const TypeInvariantsSectionSchema = z.object({
+  items: z.array(TypeInvariantSchema),
+  totalTokens: z.number().int().nonnegative(),
+  truncated: z.number().int().nonnegative(),
+});
+
 export const SignalBundleSchema = z.object({
   profile: RepoProfileSchema,
   totalTokens: z.number().int().nonnegative(),
@@ -64,11 +97,17 @@ export const SignalBundleSchema = z.object({
       truncatedFiles: z.number().int().nonnegative(),
     })
     .optional(),
+  /** Type-level design invariants (state machines, phantom types, sealed
+   * hierarchies, validated newtypes) extracted as mining evidence. */
+  invariants: TypeInvariantsSectionSchema.optional(),
 });
 
 export type SignalFile = z.infer<typeof SignalFileSchema>;
 export type ScoreBreakdown = z.infer<typeof ScoreBreakdownSchema>;
 export type SignalCommit = z.infer<typeof SignalCommitSchema>;
+export type TypeInvariantKind = z.infer<typeof TypeInvariantKindSchema>;
+export type TypeInvariant = z.infer<typeof TypeInvariantSchema>;
+export type TypeInvariantsSection = z.infer<typeof TypeInvariantsSectionSchema>;
 export type SignalBundle = z.infer<typeof SignalBundleSchema>;
 export type RepoSkeleton = NonNullable<SignalBundle["skeleton"]>;
 export type SkeletonFile = RepoSkeleton["files"][number];

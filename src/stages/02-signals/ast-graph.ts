@@ -33,14 +33,14 @@ const LANG_TO_WASM: Record<string, string> = {
 let parserInitialized = false;
 const languageCache = new Map<string, Parser.Language>();
 
-async function ensureParserInit(): Promise<void> {
+export async function ensureParserInit(): Promise<void> {
   if (!parserInitialized) {
     await Parser.init();
     parserInitialized = true;
   }
 }
 
-async function getLanguage(lang: string): Promise<Parser.Language | null> {
+export async function getLanguage(lang: string): Promise<Parser.Language | null> {
   const cached = languageCache.get(lang);
   if (cached) return cached;
 

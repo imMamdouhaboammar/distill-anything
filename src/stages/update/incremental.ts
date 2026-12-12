@@ -566,6 +566,7 @@ export async function applyIncrementalDecisions(params: {
     profile: updatedProfile,
     operatingConstraints: prior.operatingConstraints,
     patterns: finalPatterns.map((f) => f.vp),
+    docConflicts: params.report.docConflicts,
     unverified: noveltyGateSkipped,
     groundingMode: params.report.groundingMode ?? "verified_disk",
     semanticGroundingSkipped: true,
@@ -705,6 +706,10 @@ export async function runIncrementalUpdate(params: {
 
   if (toSha === fromSha) {
     return { status: "up_to_date", headSha: toSha };
+  }
+
+  if (priorReport.docConflicts?.length) {
+    return { status: "fallback_to_full", reason: "Stored doc conflict evidence cannot be carried to a new commit; a fresh distillation is required." };
   }
 
   const delta = computeGitDelta(params.repoRoot, fromSha, toSha, params.analysisRoot);

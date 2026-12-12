@@ -34,11 +34,12 @@ import {
 import { buildDiscussionContent, DiscussError, openSkillDiscussion } from "../src/stages/publish/discuss";
 import { screenOutbound, type OutboundScreen } from "../src/stages/publish/screen-outbound";
 import { runIncrementalUpdate } from "../src/stages/update/incremental";
-import { partitionByEvalGate, runEvalGateIfEnabled, type EvalGateOutcome } from "../src/eval/gate";
+import { buildPatternEvalSuite, partitionByEvalGate, runEvalGateIfEnabled, type EvalGateOutcome } from "../src/eval/gate";
+import { runEvalRepairLoop } from "../src/eval/repair";
 import { skippedNoveltyAudit, type VerifiedPattern } from "../src/schemas/novelty";
 import type { PatternEvolution } from "../src/schemas/git-evolution";
 import type { RepoProfile } from "../src/schemas/repo-profile";
-import { collectKeptNoveltyAudits, collectPatternEvolutionEntries, type DistillReport, type DroppedPatternLog, type EvalGateReport, type GroundingMode, type SignalBudgetsReport } from "../src/schemas/report";
+import { collectKeptNoveltyAudits, collectPatternEvolutionEntries, type DistillReport, type DroppedPatternLog, type EvalGateReport, type EvalRepairRecord, type GroundingMode, type SignalBudgetsReport } from "../src/schemas/report";
 
 function buildUngroundedProfile(findingsFile: string, nameOverride?: string): RepoProfile {
   const base = basename(findingsFile, extname(findingsFile));
@@ -567,6 +568,7 @@ function writeMergedArtifacts(
     groundingFailures: 0,
     patternsKept: merged.compiledPatterns.length,
     patternsDropped: merged.droppedPatterns,
+    ...(merged.mergeTensions.length > 0 ? { mergeTensions: merged.mergeTensions } : {}),
     noveltyGateSkipped: true,
     mergedFrom: merged.loadedSkills.map((s) => ({
       skillSlug: s.report.profile.skillSlug,
@@ -765,6 +767,7 @@ function writeDistillReport(params: {
   noveltyGateSkipped?: boolean;
   breakageProofSkipped?: boolean;
   evalGate?: EvalGateReport | undefined;
+  evalRepairs?: EvalRepairRecord[] | undefined;
   signalBudgets?: SignalBudgetsReport;
 }): DistillReport {
   const report: DistillReport = {
@@ -807,16 +810,32 @@ function writeDistillReport(params: {
   if (params.evalGate) {
     report.evalGate = params.evalGate;
   }
+  if (params.evalRepairs && params.evalRepairs.length > 0) {
+    report.evalRepairs = params.evalRepairs;
+  }
   if (params.mined.clusters) {
     report.clusters = params.mined.clusters;
   }
   if (params.mined.drillDown) {
     report.drillDown = params.mined.drillDown;
   }
+  if (params.mined.invariantsDetected) {
+    report.invariantsDetected = params.mined.invariantsDetected;
+  }
   const keptNoveltyAudits = collectKeptNoveltyAudits(params.keptPatterns ?? []);
   if (keptNoveltyAudits.length > 0) report.keptNoveltyAudits = keptNoveltyAudits;
   const patternEvolution = collectPatternEvolutionEntries(params.keptPatterns ?? []);
   if (patternEvolution.length > 0) report.patternEvolution = patternEvolution;
+  if (params.mined.docConflicts && params.mined.docConflicts.length > 0) {
+    report.docConflicts = params.mined.docConflicts;
+  }
+  if (params.mined.docClaimStats) {
+    report.docClaimsChecked = params.mined.docClaimStats.claimsChecked;
+    report.docClaimsUnverifiable = params.mined.docClaimStats.unverifiable;
+  }
+  if (params.mined.docConflictsSkippedForBudget) {
+    report.docConflictsSkippedForBudget = true;
+  }
   writeFileSync(join(params.outSkillDir, "distill-report.json"), JSON.stringify(report, null, 2));
   return report;
 }
@@ -868,6 +887,7 @@ async function runRepoOrFindingsMining(
       gitDepth: options.gitDepth,
       budgets,
       includeSkeleton: options.drillDown,
+      includeInvariants: options.deep,
     });
     if (options.dryRun) {
       reporter.printDryRun(bundle, exec.effectiveModel, budget, options.testMining);
@@ -886,6 +906,7 @@ async function runRepoOrFindingsMining(
       drillDownFiles: ingest.files,
       skipSemanticGrounding: options.noSemanticGrounding,
       skipTestMining: !options.testMining,
+      skipDocConflicts: !options.docConflicts,
     });
     return {
       ingest,
@@ -951,6 +972,7 @@ function renderSkillFiles(params: {
     profile: params.profile,
     operatingConstraints: params.mined.operatingConstraints,
     patterns: params.kept,
+    docConflicts: params.mined.docConflicts,
     unverified: params.options.skipNovelty,
     groundingMode: params.groundingMode,
     semanticGroundingSkipped: params.mined.semanticGroundingSkipped,
@@ -979,6 +1001,7 @@ function compileAndWriteSkill(params: {
   dropped: DroppedPatternLog[];
   budget: BudgetLedger;
   evalGate?: EvalGateReport | undefined;
+  evalRepairs?: EvalRepairRecord[] | undefined;
   breakageProofSkipped?: boolean;
   signalBudgets?: SignalBudgetsReport;
 }): DistillReport {
@@ -1005,6 +1028,7 @@ function compileAndWriteSkill(params: {
         noveltyGateSkipped: params.kept.some((vp) => vp.audit.status === "skipped"),
         ...(params.breakageProofSkipped !== undefined ? { breakageProofSkipped: params.breakageProofSkipped } : {}),
         evalGate: params.evalGate,
+        evalRepairs: params.evalRepairs,
         ...(params.signalBudgets ? { signalBudgets: params.signalBudgets } : {}),
       });
     },
@@ -1023,6 +1047,7 @@ async function runStagedEvalGate(params: {
   options: Extract<CliOptions, { mode: "repo" | "from-findings" }>;
   mined: MiningResult;
   kept: VerifiedPattern[];
+  suite?: ReturnType<typeof buildPatternEvalSuite> | undefined;
   exec: ExecutionConfig;
   budget: BudgetLedger;
   reporter: Reporter;
@@ -1042,6 +1067,7 @@ async function runStagedEvalGate(params: {
       skillDir: stagingDir,
       skillName: params.profile.skillSlug,
       kept: params.kept,
+      suite: params.suite,
       primaryLanguage: params.profile.primaryLanguage,
       targetModelId: params.exec.effectiveModel,
       judgeModelId: params.exec.effectiveJudgeModel,
@@ -1096,6 +1122,7 @@ async function handleDistillMode(
     let finalKept = kept;
     let finalDropped = dropped;
     let evalGateReport: EvalGateReport | undefined;
+    let evalRepairs: EvalRepairRecord[] | undefined;
     if (kept.length > 0 && options.evalGate !== "off") {
       const stageEval = {
         profile: stage.profile,
@@ -1106,10 +1133,47 @@ async function handleDistillMode(
         budget,
         reporter,
       };
-      const outcome = await runStagedEvalGate({ ...stageEval, kept });
+      const suite = buildPatternEvalSuite(stage.profile.skillSlug, kept, stage.profile.primaryLanguage);
+      let outcome = await runStagedEvalGate({ ...stageEval, kept, suite });
+      if (outcome && options.evalRepair && outcome.loserIds.length > 0) {
+        const repaired = await runEvalRepairLoop({
+          kept,
+          outcome,
+          skillName: stage.profile.skillSlug,
+          primaryLanguage: stage.profile.primaryLanguage,
+          stageAndEval: async (candidateKept) => {
+            const reeval = await runStagedEvalGate({ ...stageEval, kept: candidateKept, suite });
+            if (!reeval) throw new Error("Eval repair could not re-evaluate the candidate skill.");
+            return reeval;
+          },
+          checkTokenCaps: (candidateKept) => {
+            try {
+              renderSkillFiles({ profile: stage.profile, groundingMode: stage.groundingMode, options, mined: stage.mined, kept: candidateKept });
+              return { ok: true as const };
+            } catch (err) {
+              return { ok: false as const, reason: err instanceof Error ? err.message : String(err) };
+            }
+          },
+          ...(stage.groundingMode === "verified_disk" && ingest?.analysisRoot ? { analysisRoot: ingest.analysisRoot } : {}),
+          modelId: exec.effectiveModel,
+          reasoningEffort: exec.effectiveReasoning,
+          codexPath: exec.codexPath,
+          budget,
+        });
+        finalKept = repaired.kept;
+        outcome = repaired.outcome;
+        evalRepairs = repaired.repairs;
+        for (const repair of repaired.repairs) {
+          if (repair.outcome === "repaired") {
+            reporter.info(`Eval repair rewrote "${repair.patternId}" (round ${repair.rounds}); it now passes the gate.`);
+          } else {
+            reporter.warn(`Eval repair could not save "${repair.patternId}" (${repair.outcome}); original wording kept.`);
+          }
+        }
+      }
       evalGateReport = outcome?.report;
       if (outcome && options.evalGate === "strict") {
-        const partitioned = partitionByEvalGate(kept, outcome);
+        const partitioned = partitionByEvalGate(finalKept, outcome);
         finalKept = partitioned.survivors;
         finalDropped = [...dropped, ...partitioned.dropped];
         if (partitioned.dropped.length > 0) {
@@ -1117,7 +1181,10 @@ async function handleDistillMode(
             `Eval gate (strict) dropped ${partitioned.dropped.length} pattern(s) with failed or lower-scoring treatment.`,
           );
           if (finalKept.length > 0) {
-            const retest = await runStagedEvalGate({ ...stageEval, kept: finalKept });
+            const survivors = new Set(finalKept.map(({ pattern }) => pattern.id));
+            const retest = await runStagedEvalGate({
+              ...stageEval, kept: finalKept, suite: { ...suite, tasks: suite.tasks.filter((task) => survivors.has(task.id)) },
+            });
             if (!retest) throw new Error("Strict eval could not verify the revised skill.");
             evalGateReport = { ...outcome.report, survivorRetest: retest.report.results };
             if (retest.loserIds.length > 0) {
@@ -1157,6 +1224,7 @@ async function handleDistillMode(
         budget,
         skillIndexTokens: 0,
         evalGate: evalGateReport,
+        evalRepairs,
         ...(stage.signalBudgets ? { signalBudgets: stage.signalBudgets } : {}),
       });
       reporter.error("Zero patterns passed verification. Wrote distill-report.json.");
@@ -1175,6 +1243,7 @@ async function handleDistillMode(
       breakageProofSkipped,
       budget,
       evalGate: evalGateReport,
+      evalRepairs,
       ...(stage.signalBudgets ? { signalBudgets: stage.signalBudgets } : {}),
     });
 
