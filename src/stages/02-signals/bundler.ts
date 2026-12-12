@@ -4,6 +4,7 @@ import type { SignalBundle, SignalFile } from "../../schemas/signal-bundle";
 import { countTokens, formatNumberedLines, truncateToTokens } from "../../core/tokens";
 import { extractCoreArchitectureFiles } from "./ast-graph";
 import { mineHighSignalCommits } from "./git-miner";
+import { buildRepoSkeleton } from "./skeleton";
 import { huntEdgeCaseTests } from "./test-hunter";
 
 /** Token budgets for the four signal buckets (A core is total minus B/C/D). */
@@ -90,6 +91,8 @@ export async function buildSignalBundle(params: {
   maxCommits: number;
   gitDepth: number;
   budgets?: SignalBudgets;
+  /** Attach the repo skeleton used by drill-down fetch requests. */
+  includeSkeleton?: boolean;
 }): Promise<SignalBundle> {
   const { ingest, maxFiles, maxCommits, gitDepth } = params;
   const budgets = params.budgets ?? DEFAULT_SIGNAL_BUDGETS;
@@ -154,10 +157,19 @@ export async function buildSignalBundle(params: {
   const totalTokens =
     allFiles.reduce((sum, f) => sum + f.tokenCount, 0) + commitsTokens;
 
+  // The skeleton is prompt-side navigation for drill-down fetches; its tokens
+  // are accounted on the drill-down calls, not against the signal budgets.
+  const skeleton = params.includeSkeleton
+    ? buildRepoSkeleton(ingest.files, {
+        priorityScores: new Map(core.selected.map((f) => [f.path, f.score])),
+      })
+    : undefined;
+
   return {
     profile: ingest.profile,
     totalTokens,
     files: allFiles,
     commits,
+    ...(skeleton ? { skeleton } : {}),
   };
 }

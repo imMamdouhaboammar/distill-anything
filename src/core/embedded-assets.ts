@@ -13,6 +13,8 @@ import minerSystem from "../../prompts/miner-system.md" with { type: "text" };
 import minerTestsSystem from "../../prompts/miner-tests-system.md" with { type: "text" };
 import minerTestsUser from "../../prompts/miner-tests-user.md" with { type: "text" };
 import minerUser from "../../prompts/miner-user.md" with { type: "text" };
+import minerDrilldownSystem from "../../prompts/miner-drilldown-system.md" with { type: "text" };
+import minerDrilldownUser from "../../prompts/miner-drilldown-user.md" with { type: "text" };
 import noveltyBaseline from "../../prompts/novelty-baseline.md" with { type: "text" };
 import noveltyAdversary from "../../prompts/novelty-adversary.md" with { type: "text" };
 import noveltyJudgeStandard from "../../prompts/novelty-judge-standard.md" with { type: "text" };
@@ -38,6 +40,8 @@ export const EMBEDDED_PROMPTS: Record<string, string> = {
   "miner-tests-system.md": minerTestsSystem,
   "miner-tests-user.md": minerTestsUser,
   "miner-user.md": minerUser,
+  "miner-drilldown-system.md": minerDrilldownSystem,
+  "miner-drilldown-user.md": minerDrilldownUser,
   "novelty-baseline.md": noveltyBaseline,
   "novelty-adversary.md": noveltyAdversary,
   "novelty-judge-standard.md": noveltyJudgeStandard,
