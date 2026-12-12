@@ -38,6 +38,18 @@ export const SignalCommitSchema = z.object({
   diff: z.string(),
 });
 
+/** A proven anti-pattern mined from reverts, hotfixes, or mechanism removals. */
+export const BattleScarSchema = z.object({
+  kind: z.enum(["revert", "hotfix", "replacement"]),
+  triedSubject: z.string(),
+  triedSha: z.string(),
+  failureContext: z.string(),
+  revertSha: z.string().optional(),
+  replacementSha: z.string().optional(),
+  replacementSubject: z.string().optional(),
+  files: z.array(z.string()),
+});
+
 export const SignalBundleSchema = z.object({
   profile: RepoProfileSchema,
   totalTokens: z.number().int().nonnegative(),
@@ -64,11 +76,14 @@ export const SignalBundleSchema = z.object({
       truncatedFiles: z.number().int().nonnegative(),
     })
     .optional(),
+  battleScars: z.array(BattleScarSchema).optional(),
+  graveyardScannedDepth: z.number().int().nonnegative().optional(),
 });
 
 export type SignalFile = z.infer<typeof SignalFileSchema>;
 export type ScoreBreakdown = z.infer<typeof ScoreBreakdownSchema>;
 export type SignalCommit = z.infer<typeof SignalCommitSchema>;
+export type BattleScar = z.infer<typeof BattleScarSchema>;
 export type SignalBundle = z.infer<typeof SignalBundleSchema>;
 export type RepoSkeleton = NonNullable<SignalBundle["skeleton"]>;
 export type SkeletonFile = RepoSkeleton["files"][number];

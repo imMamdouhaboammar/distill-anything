@@ -3,6 +3,7 @@ import { PatternEvolutionEntrySchema, PatternEvolutionSchema, type PatternEvolut
 import { BreakageCaseSchema } from "./breakage-proof";
 import { NoveltyDetailSchema, NoveltyJudgeOutputSchema, type VerifiedPattern } from "./novelty";
 import { RepoProfileSchema } from "./repo-profile";
+import { BattleScarSchema } from "./signal-bundle";
 
 export const StageCostSchema = z.object({
   stage: z.enum(["miner", "miner_drilldown", "semantic_grounder", "novelty_baseline", "novelty_adversary", "novelty_judge", "breakage_prover", "merge_synthesizer", "incremental_updater"]),
@@ -176,6 +177,8 @@ export const DistillReportSchema = z.object({
   evidenceCounts: EvidenceCountsSchema.optional(),
   testMiningSkippedForBudget: z.literal(true).optional(),
   drillDown: DrillDownReportSchema.optional(),
+  battleScars: z.array(BattleScarSchema).optional(),
+  graveyardScannedDepth: z.number().int().nonnegative().optional(),
   partialOverlapPatterns: z.array(PartialOverlapPatternLogSchema).optional(),
   mergedFrom: z.array(MergedSourceInfoSchema).optional(),
   updateHistory: z.array(UpdateHistoryEntrySchema).optional(),

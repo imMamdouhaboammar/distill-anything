@@ -5,6 +5,7 @@ import { countTokens, formatNumberedLines, truncateToTokens } from "../../core/t
 import { extractCoreArchitectureFiles } from "./ast-graph";
 import { mineHighSignalCommits } from "./git-miner";
 import { buildRepoSkeleton } from "./skeleton";
+import { mineBattleScars } from "./graveyard";
 import { huntEdgeCaseTests } from "./test-hunter";
 
 /** Token budgets for the four signal buckets (A core is total minus B/C/D). */
@@ -165,11 +166,24 @@ export async function buildSignalBundle(params: {
       })
     : undefined;
 
+  // Battle scars ride the bundle as compiler evidence; they are not miner
+  // input, so they do not consume signal token budgets.
+  const graveyard = ingest.isGitRepo
+    ? mineBattleScars({
+        repoRoot: ingest.repoRoot,
+        gitDepth,
+        coreFilePaths: prelimCore.coreFilePaths,
+        subpath: analysisSubpath || undefined,
+      })
+    : null;
+
   return {
     profile: ingest.profile,
     totalTokens,
     files: allFiles,
     commits,
     ...(skeleton ? { skeleton } : {}),
+    ...(graveyard && graveyard.scars.length > 0 ? { battleScars: graveyard.scars } : {}),
+    ...(graveyard ? { graveyardScannedDepth: graveyard.scannedDepth } : {}),
   };
 }
