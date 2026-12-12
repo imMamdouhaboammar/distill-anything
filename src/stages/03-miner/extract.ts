@@ -7,6 +7,7 @@ import type { ReasoningEffort } from "../../core/config";
 import { callStructuredLlm } from "../../core/llm";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { formatCommitBlock } from "../02-signals/git-miner";
+import { renderInvariantsSection } from "../02-signals/invariants";
 import { dedupePatterns, normalizedTitleKey, partitionCoreFiles, type FileCluster } from "./cluster";
 import type { DiscoveredFile } from "../01-ingest";
 import { runDrillDown } from "./drilldown";
@@ -38,6 +39,8 @@ export interface MiningResult {
   /** IDs of source patterns a test-derived duplicate corroborated. */
   testCorroborations: string[];
   testMiningSkippedForBudget?: boolean;
+  /** Type/state invariants detected in Stage 2; present when the bundle carried them. */
+  invariantsDetected?: { count: number; kinds: string[] };
   /** Per-cluster coverage; present only when clustered mining ran. */
   clusters?: ClusterCoverage[];
   /** Drill-down fetch accounting; present only when drill-down ran. */
@@ -107,6 +110,8 @@ function buildMinerUserPrompt(
       ? bundle.commits.map((c) => formatCommitBlock(c)).join("\n\n")
       : "_No high-signal git commits available._";
 
+  const invariantsSection = bundle.invariants ? renderInvariantsSection(bundle.invariants) : undefined;
+
   return renderTemplate(userTemplate, {
     repoName: bundle.profile.repoName,
     primaryLanguage: bundle.profile.primaryLanguage,
@@ -115,6 +120,7 @@ function buildMinerUserPrompt(
     groundingFeedback,
     gapContext,
     filesSection,
+    invariantsSection,
     drillDownSection,
     commitsSection,
   });
@@ -712,7 +718,14 @@ async function minePatternsInner(params: MineParams): Promise<MiningResult> {
  * result stands).
  */
 export async function minePatterns(params: MineParams): Promise<MiningResult> {
-  const source = await mineSourcePatterns(params);
+  const sourceBase = await mineSourcePatterns(params);
+  const invariantsDetected = params.bundle.invariants
+    ? {
+        count: params.bundle.invariants.items.length,
+        kinds: [...new Set(params.bundle.invariants.items.map((i) => i.kind))].sort(),
+      }
+    : undefined;
+  const source = invariantsDetected ? { ...sourceBase, invariantsDetected } : sourceBase;
   const sourcePatterns = source.groundedPatterns.map((p) => ({
     ...p,
     evidenceClass: "source" as const,

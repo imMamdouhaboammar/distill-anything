@@ -4,6 +4,7 @@ import type { SignalBundle, SignalFile } from "../../schemas/signal-bundle";
 import { countTokens, formatNumberedLines, truncateToTokens } from "../../core/tokens";
 import { extractCoreArchitectureFiles } from "./ast-graph";
 import { mineHighSignalCommits } from "./git-miner";
+import { detectTypeInvariants } from "./invariants";
 import { buildRepoSkeleton } from "./skeleton";
 import { huntEdgeCaseTests } from "./test-hunter";
 
@@ -107,8 +108,14 @@ export async function buildSignalBundle(params: {
   const docs = extractArchitectureDocs(ingest.files, budgets.docs, maxDocFiles);
   const docsTokens = docs.reduce((sum, d) => sum + d.tokenCount, 0);
 
+  // Type/state invariants are extracted from every source file (including
+  // type-only files core selection penalizes) and charged against the total
+  // budget like any other bucket, so the bundle stays within its cap.
+  const invariants = await detectTypeInvariants(ingest.files);
+  const invariantsTokens = invariants?.totalTokens ?? 0;
+
   // Preliminary core selection to inform test-hunter and git-miner
-  const prelimCoreBudget = budgets.total - budgets.commits - budgets.tests - docsTokens;
+  const prelimCoreBudget = budgets.total - budgets.commits - budgets.tests - docsTokens - invariantsTokens;
   const prelimCore = await extractCoreArchitectureFiles({
     files: ingest.files,
     maxFiles: maxCoreFiles,
@@ -142,7 +149,7 @@ export async function buildSignalBundle(params: {
   const testsTokens = tests.reduce((sum, t) => sum + t.tokenCount, 0);
 
   // Unused tokens from Buckets B/C/D roll over into Bucket A
-  const finalCoreBudget = budgets.total - commitsTokens - testsTokens - docsTokens;
+  const finalCoreBudget = budgets.total - commitsTokens - testsTokens - docsTokens - invariantsTokens;
   const core =
     finalCoreBudget > prelimCoreBudget
       ? await extractCoreArchitectureFiles({
@@ -155,7 +162,7 @@ export async function buildSignalBundle(params: {
 
   const allFiles = [...core.selected, ...tests, ...docs];
   const totalTokens =
-    allFiles.reduce((sum, f) => sum + f.tokenCount, 0) + commitsTokens;
+    allFiles.reduce((sum, f) => sum + f.tokenCount, 0) + commitsTokens + invariantsTokens;
 
   // The skeleton is prompt-side navigation for drill-down fetches; its tokens
   // are accounted on the drill-down calls, not against the signal budgets.
@@ -170,6 +177,7 @@ export async function buildSignalBundle(params: {
     totalTokens,
     files: allFiles,
     commits,
+    ...(invariants ? { invariants } : {}),
     ...(skeleton ? { skeleton } : {}),
   };
 }

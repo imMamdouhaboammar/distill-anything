@@ -151,6 +151,12 @@ export const DrillDownReportSchema = z.object({
   ),
 });
 
+/** Type/state invariants detected in Stage 2 and offered as mining evidence. */
+export const InvariantsDetectedSchema = z.object({
+  count: z.number().int().nonnegative(),
+  kinds: z.array(z.string()),
+});
+
 export const DistillReportSchema = z.object({
   version: z.literal("1.0"),
   tool: z.string().optional(),
@@ -176,6 +182,7 @@ export const DistillReportSchema = z.object({
   evidenceCounts: EvidenceCountsSchema.optional(),
   testMiningSkippedForBudget: z.literal(true).optional(),
   drillDown: DrillDownReportSchema.optional(),
+  invariantsDetected: InvariantsDetectedSchema.optional(),
   partialOverlapPatterns: z.array(PartialOverlapPatternLogSchema).optional(),
   mergedFrom: z.array(MergedSourceInfoSchema).optional(),
   updateHistory: z.array(UpdateHistoryEntrySchema).optional(),
@@ -194,6 +201,7 @@ export type ClusterGapPass = z.infer<typeof ClusterGapPassSchema>;
 export type ClusterCoverage = z.infer<typeof ClusterCoverageSchema>;
 export type EvidenceCounts = z.infer<typeof EvidenceCountsSchema>;
 export type DrillDownReport = z.infer<typeof DrillDownReportSchema>;
+export type InvariantsDetected = z.infer<typeof InvariantsDetectedSchema>;
 export type StageCost = z.infer<typeof StageCostSchema>;
 export type DroppedPatternLog = z.infer<typeof DroppedPatternLogSchema>;
 export type SemanticGroundingNote = z.infer<typeof SemanticGroundingNoteSchema>;
