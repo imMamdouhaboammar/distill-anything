@@ -373,6 +373,7 @@ pub fn push(&self, item: T) -> Result<(), T> {
 | `distill-anything publish <skill-dir>` | Publish a compiled skill directory to an awesome-distilled-skills repository. |
 | `distill-anything discuss <skill-dir>` | Open a GitHub Discussion with a distilled playbook (mentioning repo owners). |
 | `distill-anything from-findings <findings-file>` | Structure existing findings (Markdown, text, or JSON) into a verified skill. |
+| `distill-anything optimize <skill-dir>` | Read local pattern telemetry and print advisory improvement proposals (read-only). |
 | `distill-anything config` | Interactively configure default Codex CLI model and reasoning effort. |
 | `distill-anything-mcp` | Start the MCP stdio server exposing distill tools to AI agents. |
 
@@ -470,6 +471,14 @@ All shared flags (`--out`, `--name`, `--subpath`, `--model`, `--judge-model`, `-
 </details>
 
 ---
+
+## Pattern Telemetry and Optimization
+
+Once a skill ships, nothing measures whether its patterns help or annoy in real agent sessions. The telemetry loop closes that gap with **local-only, opt-in** counters:
+
+- **Recording.** Consuming agents report outcomes through the MCP tool `record_pattern_outcome` (`applied` = the pattern changed the code; `ignored` = seen and deliberately not followed). A distill run records `pattern_surfaced` events for kept patterns only when invoked with `--telemetry`. Events are ids, timestamps, and an optional context hash — never code, prompts, or user content — appended to `~/.distill-anything/telemetry.jsonl` (override with `DISTILL_TELEMETRY_PATH` or `--telemetry-path <path>` on `optimize`). Nothing is sent over the network, and distill runs record nothing by default.
+- **Analysis.** `distill-anything optimize <skill-dir>` (or the MCP tool `pattern_stats`) aggregates surfacing counts and application rates per pattern, then proposes — as text for human approval — pruning patterns with high override rates, tightening anti-triggers on patterns loaded often but rarely applied, and flagging patterns that never surface. It also correlates outcomes with the novelty scores in `distill-report.json` and may *suggest* raising `--min-novelty`, with sample sizes attached.
+- **Advisory only.** `optimize` never edits a skill, writes configuration, or changes a threshold or gate. Proposals are diffs-in-prose for a human to act on. An override does not prove a pattern wrong — task mix, harness behavior, and recorder diligence all confound outcomes — so every recommendation carries that caveat and refuses to conclude below a minimum sample (30 recorded outcomes).
 
 ## Architecture
 

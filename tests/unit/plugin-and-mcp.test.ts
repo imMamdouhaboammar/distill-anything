@@ -95,6 +95,8 @@ describe("distill-anything plugin bundle", () => {
       "distill_merge",
       "distill_publish",
       "distill_discuss",
+      "record_pattern_outcome",
+      "pattern_stats",
     ]);
 
     const dryRunRes = await executeMcpTool("distill_dry_run", {

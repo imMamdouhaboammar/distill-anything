@@ -35,6 +35,7 @@ import { buildDiscussionContent, DiscussError, openSkillDiscussion } from "../sr
 import { screenOutbound, type OutboundScreen } from "../src/stages/publish/screen-outbound";
 import { runIncrementalUpdate } from "../src/stages/update/incremental";
 import { partitionByEvalGate, runEvalGateIfEnabled, type EvalGateOutcome } from "../src/eval/gate";
+import { defaultTelemetryPath, optimizeSkill, recordSurfacingEvents } from "../src/telemetry/telemetry";
 import { skippedNoveltyAudit, type VerifiedPattern } from "../src/schemas/novelty";
 import type { PatternEvolution } from "../src/schemas/git-evolution";
 import type { RepoProfile } from "../src/schemas/repo-profile";
@@ -319,6 +320,32 @@ async function handleScanOrgMode(
     reporter.error(err instanceof Error ? err.message : String(err));
     return 1;
   }
+}
+
+async function handleOptimizeMode(
+  options: Extract<CliOptions, { mode: "optimize" }>,
+  reporter: Reporter,
+): Promise<number> {
+  const result = optimizeSkill(options.skillDir, options.telemetryPath ?? defaultTelemetryPath());
+  if (options.json) {
+    console.log(JSON.stringify(result, null, 2));
+    return 0;
+  }
+  reporter.info(`Telemetry: ${result.events} events from ${result.telemetryPath} (${result.aggregate.totalOutcomes} recorded outcomes)`);
+  if (result.note) reporter.info(result.note);
+  if (result.proposals.length === 0) {
+    reporter.info("No optimization proposals.");
+  } else {
+    reporter.info("Proposals (advisory — review before acting; nothing was changed):");
+    for (const proposal of result.proposals) {
+      reporter.info(`  [${proposal.kind}] ${proposal.skill}/${proposal.patternId}: ${proposal.rationale}`);
+    }
+  }
+  if (result.recommendation) {
+    reporter.info(`Threshold recommendation: ${result.recommendation.message}`);
+  }
+  reporter.info(result.caveat);
+  return 0;
 }
 
 async function handlePublishMode(
@@ -766,6 +793,7 @@ function writeDistillReport(params: {
   breakageProofSkipped?: boolean;
   evalGate?: EvalGateReport | undefined;
   signalBudgets?: SignalBudgetsReport;
+  telemetry?: boolean;
 }): DistillReport {
   const report: DistillReport = {
     version: "1.0",
@@ -818,6 +846,13 @@ function writeDistillReport(params: {
   const patternEvolution = collectPatternEvolutionEntries(params.keptPatterns ?? []);
   if (patternEvolution.length > 0) report.patternEvolution = patternEvolution;
   writeFileSync(join(params.outSkillDir, "distill-report.json"), JSON.stringify(report, null, 2));
+  if (params.telemetry) {
+    recordSurfacingEvents(
+      defaultTelemetryPath(),
+      params.profile.skillSlug,
+      (params.keptPatterns ?? []).map(({ pattern }) => pattern.id),
+    );
+  }
   return report;
 }
 
@@ -1006,6 +1041,7 @@ function compileAndWriteSkill(params: {
         ...(params.breakageProofSkipped !== undefined ? { breakageProofSkipped: params.breakageProofSkipped } : {}),
         evalGate: params.evalGate,
         ...(params.signalBudgets ? { signalBudgets: params.signalBudgets } : {}),
+        telemetry: params.options.telemetry,
       });
     },
   });
@@ -1230,6 +1266,7 @@ async function main(): Promise<number> {
   if (options.mode === "scan-org") return handleScanOrgMode(options, reporter);
   if (options.mode === "publish") return handlePublishMode(options, reporter);
   if (options.mode === "discuss") return handleDiscussMode(options, reporter);
+  if (options.mode === "optimize") return handleOptimizeMode(options, reporter);
 
   const resolved = await resolveExecutionConfig(options, reporter);
   if (!resolved.ok) return resolved.code;

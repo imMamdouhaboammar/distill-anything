@@ -34,6 +34,7 @@ const SharedOptionsShape = {
   noSemanticGrounding: z.boolean().default(false),
   noBreakageProof: z.boolean().default(false),
   noGit: z.boolean().default(false),
+  telemetry: z.boolean().default(false),
   publish: z.boolean().optional(),
   publishRepo: z.string().min(1).optional(),
   discuss: z.boolean().optional(),
@@ -183,12 +184,20 @@ export const CliDiscussOptionsSchema = z.object({
   json: z.boolean().default(false),
 });
 
+export const CliOptimizeOptionsSchema = z.object({
+  mode: z.literal("optimize"),
+  skillDir: z.string().min(1, "Skill directory path is required"),
+  telemetryPath: z.string().min(1).optional(),
+  json: z.boolean().default(false),
+});
+
 export const CliOptionsSchema = z.union([
   CliConfigOptionsSchema,
   CliScanOrgOptionsSchema,
   CliMergeOptionsSchema,
   CliPublishOptionsSchema,
   CliDiscussOptionsSchema,
+  CliOptimizeOptionsSchema,
   CliRepoOptionsSchema,
   CliFromFindingsOptionsSchema,
 ]);
@@ -198,6 +207,7 @@ export type CliScanOrgOptions = z.infer<typeof CliScanOrgOptionsSchema>;
 export type CliMergeOptions = z.infer<typeof CliMergeOptionsSchema>;
 export type CliPublishOptions = z.infer<typeof CliPublishOptionsSchema>;
 export type CliDiscussOptions = z.infer<typeof CliDiscussOptionsSchema>;
+export type CliOptimizeOptions = z.infer<typeof CliOptimizeOptionsSchema>;
 export type CliRepoOptions = z.infer<typeof CliRepoOptionsSchema>;
 export type CliFromFindingsOptions = z.infer<typeof CliFromFindingsOptionsSchema>;
 export type CliOptions = z.infer<typeof CliOptionsSchema>;
@@ -379,6 +389,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--no-semantic-grounding", "Skip semantic verification of patterns against their cited code")
     .option("--no-breakage-proof", "Skip the counterfactual breakage proof for novelty-passing patterns")
     .option("--no-test-mining", "Skip the test-evidence mining pass over edge-case tests")
+    .option("--telemetry", "Record local pattern_surfaced telemetry for kept patterns (opt-in; local file only)", false)
     .option("--no-git", "Skip git metadata resolution")
     .option("--publish", "Publish compiled skill to the configured awesome repo (default: enabled)")
     .option("--no-publish", "Skip publishing the compiled skill")
@@ -418,6 +429,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
         noSemanticGrounding: opts.semanticGrounding === false,
         noBreakageProof: opts.breakageProof === false,
         testMining: opts.testMining !== false,
+        telemetry: Boolean(opts.telemetry),
         noGit: opts.git === false,
         json: Boolean(opts.json),
       };
@@ -426,6 +438,22 @@ export function parseCliArgs(argv: string[]): CliOptions {
       if (opts.discuss) rawOpts.discuss = true;
       if (opts.discussTarget) rawOpts.discussTarget = opts.discussTarget;
       parsedResult = CliFromFindingsOptionsSchema.parse(rawOpts);
+    });
+
+  program
+    .command("optimize")
+    .description("Read local pattern telemetry and propose advisory skill improvements (read-only; never edits skills or config)")
+    .argument("<skill-dir>", "Compiled skill directory containing distill-report.json")
+    .option("--telemetry-path <path>", "Telemetry JSONL path (default: ~/.distill-anything/telemetry.jsonl or DISTILL_TELEMETRY_PATH)")
+    .option("--json", "Emit machine-readable optimization report to stdout", false)
+    .action((skillDir: string, _opts: Record<string, unknown>, cmd: Command) => {
+      const opts = cmd.optsWithGlobals<Record<string, unknown>>();
+      parsedResult = CliOptimizeOptionsSchema.parse({
+        mode: "optimize",
+        skillDir,
+        telemetryPath: opts.telemetryPath,
+        json: Boolean(opts.json),
+      });
     });
 
   program
@@ -452,6 +480,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--eval-gate [mode]", "Run the A/B eval gate over kept patterns: report (default when bare) records model-graded results on whole-skill tasks; strict drops failures and retests survivors")
     .option("--no-semantic-grounding", "Skip semantic verification of patterns against their cited code")
     .option("--no-breakage-proof", "Skip the counterfactual breakage proof for novelty-passing patterns")
+    .option("--telemetry", "Record local pattern_surfaced telemetry for kept patterns (opt-in; local file only)", false)
     .option("--dry-run", "Run Stages 1 & 2 only; print SignalBundle stats and estimated USD cost", false)
     .option("--update", "Incrementally update an existing skill directory from git delta since lastCommitSha", false)
     .option("--no-git", "Skip git history mining for repositories without commit logs")
@@ -495,6 +524,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
         thoroughNovelty: Boolean(opts.thoroughNovelty),
         noSemanticGrounding: opts.semanticGrounding === false,
         noBreakageProof: opts.breakageProof === false,
+        telemetry: Boolean(opts.telemetry),
         dryRun: Boolean(opts.dryRun),
         update: Boolean(opts.update),
         noGit: opts.git === false,
