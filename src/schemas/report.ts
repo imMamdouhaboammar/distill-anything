@@ -83,6 +83,13 @@ export const ClusterCoverageSchema = z.object({
   gapPass: ClusterGapPassSchema.optional(),
 });
 
+/** Grounded patterns kept per evidence class (additive; absent in older reports). */
+export const EvidenceCountsSchema = z.object({
+  source: z.number().int().nonnegative(),
+  test: z.number().int().nonnegative(),
+  corroborated: z.number().int().nonnegative(),
+});
+
 export const UpdateHistoryEntrySchema = z.object({
   fromSha: z.string(),
   toSha: z.string(),
@@ -153,6 +160,8 @@ export const DistillReportSchema = z.object({
   patternEvolution: z.array(PatternEvolutionEntrySchema).optional(),
   evalGate: EvalGateReportSchema.optional(),
   clusters: z.array(ClusterCoverageSchema).optional(),
+  evidenceCounts: EvidenceCountsSchema.optional(),
+  testMiningSkippedForBudget: z.literal(true).optional(),
   partialOverlapPatterns: z.array(PartialOverlapPatternLogSchema).optional(),
   mergedFrom: z.array(MergedSourceInfoSchema).optional(),
   updateHistory: z.array(UpdateHistoryEntrySchema).optional(),
@@ -169,6 +178,7 @@ export type EvalGateReport = z.infer<typeof EvalGateReportSchema>;
 export type SignalBudgetsReport = z.infer<typeof SignalBudgetsReportSchema>;
 export type ClusterGapPass = z.infer<typeof ClusterGapPassSchema>;
 export type ClusterCoverage = z.infer<typeof ClusterCoverageSchema>;
+export type EvidenceCounts = z.infer<typeof EvidenceCountsSchema>;
 export type StageCost = z.infer<typeof StageCostSchema>;
 export type DroppedPatternLog = z.infer<typeof DroppedPatternLogSchema>;
 export type SemanticGroundingNote = z.infer<typeof SemanticGroundingNoteSchema>;

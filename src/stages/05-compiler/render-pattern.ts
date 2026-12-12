@@ -48,6 +48,9 @@ function formatPatternMarkdown(
     `- **Category**: \`${pattern.category}\``,
     `- **Maturity**: \`${pattern.maturityTag}\``,
     `- **Evidence**: \`${pattern.evidenceStatus}\``,
+    ...(pattern.evidenceClass === "test"
+      ? ["- **Evidence Class**: `test` (behavioral contract asserted by edge-case tests)"]
+      : []),
     audit.status === "skipped" ? UNEVALUATED_AUDIT_LINE :
       `- **Novelty Audit**: \`${audit.noveltyScore}/5\` (Transferability: \`${audit.transferabilityScore}/5\`)`,
     ...(audit.noveltyScore === 3

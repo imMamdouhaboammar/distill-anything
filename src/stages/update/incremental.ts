@@ -246,6 +246,9 @@ function loadExistingPatterns(
 
   for (const filename of files) {
     const rawMarkdown = readFileSync(join(patternsDir, filename), "utf8");
+    if (rawMarkdown.split(/^## /m, 1)[0]?.includes("- **Evidence Class**: `test`")) {
+      throw new Error("Incremental update does not yet preserve test-derived evidence. Run a full distillation instead.");
+    }
     const patternId = basename(filename, ".md").replace(/^\d+-/, "");
     const title = rawMarkdown.match(/^#\s+(.+)$/m)?.[1]?.trim() ?? patternId;
     const categoryRaw = rawMarkdown.match(/^-\s+\*\*Category\*\*:\s+`([^`]+)`/m)?.[1] ?? "architecture";
@@ -492,7 +495,7 @@ export async function applyIncrementalDecisions(params: {
   let breakageProofSkipped = true;
   const allNewCandidates = [...params.decisions.additions, ...replacementCandidates];
   if (allNewCandidates.length > 0) {
-    const grounded = groundCandidatePatterns(allNewCandidates, params.analysisRoot);
+    const grounded = groundCandidatePatterns(allNewCandidates.map((pattern) => ({ ...pattern, evidenceClass: "source" as const })), params.analysisRoot);
     failedCandidates = grounded.groundingFailures;
     updateDropped.push(...grounded.dropped);
     let verifiedAdditions: VerifiedPattern[] = [];
