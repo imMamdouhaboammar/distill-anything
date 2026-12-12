@@ -24,7 +24,15 @@ import {
   type DistillReport,
   type DroppedPatternLog,
   type GroundingMode,
+  type MergeTensionReport,
 } from "../../schemas/report";
+import {
+  detectMergeTensions,
+  renderConstraintDecisionMatrix,
+  toMergeTensionReport,
+  type MatrixPatternView,
+  type ValidatedMergeTension,
+} from "./tensions";
 import { PatternCategorySchema, MaturityTagSchema, findDuplicatePatternIds } from "../../schemas/pattern";
 import type { RepoProfile } from "../../schemas/repo-profile";
 
@@ -519,11 +527,12 @@ function buildMergedSkillMd(params: {
   operatingConstraints: string[];
   patterns: CompiledMergedPattern[];
   groundingMode: GroundingMode;
+  tensions?: ValidatedMergeTension[];
   maxCellWords?: number;
   includeQuickRules: boolean;
   quickRulesLimit?: number;
 }): string {
-  const { outputSlug, loadedSkills, operatingConstraints, patterns, groundingMode, maxCellWords, includeQuickRules, quickRulesLimit } =
+  const { outputSlug, loadedSkills, operatingConstraints, patterns, groundingMode, tensions, maxCellWords, includeQuickRules, quickRulesLimit } =
     params;
 
   const sourceList = loadedSkills
@@ -582,6 +591,20 @@ function buildMergedSkillMd(params: {
     }
   }
 
+  if (tensions && tensions.length > 0) {
+    const patternsById = new Map<string, MatrixPatternView>(
+      patterns.map((p) => [
+        p.plan.id,
+        {
+          id: p.plan.id,
+          title: p.plan.title,
+          sourceRepos: Array.from(new Set(p.citations.map((c) => c.repoName))),
+        },
+      ]),
+    );
+    lines.push(...renderConstraintDecisionMatrix(tensions, patternsById, maxCellWords));
+  }
+
   if (includeQuickRules) {
     const ruleSlice = quickRulesLimit !== undefined ? patterns.slice(0, quickRulesLimit) : patterns;
     if (ruleSlice.length > 0) {
@@ -605,9 +628,11 @@ export function compileMergedPlaybook(params: {
   synthesis: MergeSynthesisOutput;
   outputSlug: string;
   maxPatterns: number;
+  tensions?: ValidatedMergeTension[];
 }): {
   compiledPatterns: CompiledMergedPattern[];
   droppedPatterns: DroppedPatternLog[];
+  mergeTensions: MergeTensionReport[];
   skillMd: string;
   skillIndexTokens: number;
   groundingMode: GroundingMode;
@@ -715,12 +740,20 @@ export function compileMergedPlaybook(params: {
     throw new MergeNoGroundedPatternsError(droppedPatterns);
   }
 
+  // Tensions govern choice between shipped patterns only: a pair whose
+  // pattern was dropped (overflow or ungrounded) leaves the matrix.
+  const compiledIds = new Set(compiledPatterns.map((p) => p.plan.id));
+  const keptTensions = (params.tensions ?? []).filter(
+    (t) => compiledIds.has(t.patternA) && compiledIds.has(t.patternB),
+  );
+
   let skillMd = buildMergedSkillMd({
     outputSlug: params.outputSlug,
     loadedSkills: params.loadedSkills,
     operatingConstraints: params.synthesis.operatingConstraints,
     patterns: compiledPatterns,
     groundingMode,
+    tensions: keptTensions,
     includeQuickRules: true,
   });
 
@@ -731,6 +764,7 @@ export function compileMergedPlaybook(params: {
       operatingConstraints: params.synthesis.operatingConstraints,
       patterns: compiledPatterns,
       groundingMode,
+      tensions: keptTensions,
       maxCellWords: 16,
       includeQuickRules: true,
     });
@@ -744,6 +778,7 @@ export function compileMergedPlaybook(params: {
         operatingConstraints: params.synthesis.operatingConstraints,
         patterns: compiledPatterns,
         groundingMode,
+        tensions: keptTensions,
         maxCellWords: 14,
         includeQuickRules: limit > 0,
         quickRulesLimit: limit,
@@ -760,6 +795,7 @@ export function compileMergedPlaybook(params: {
         operatingConstraints: params.synthesis.operatingConstraints,
         patterns: compiledPatterns,
         groundingMode,
+        tensions: keptTensions,
         maxCellWords: words,
         includeQuickRules: false,
       });
@@ -770,6 +806,7 @@ export function compileMergedPlaybook(params: {
   return {
     compiledPatterns,
     droppedPatterns,
+    mergeTensions: keptTensions.map(toMergeTensionReport),
     skillMd,
     skillIndexTokens: countTokens(skillMd),
     groundingMode,
@@ -784,6 +821,7 @@ export async function mergeSkills(params: {
   reasoningEffort?: ReasoningEffort | undefined;
   codexPath?: string | undefined;
   budget: BudgetLedger;
+  llmCall?: typeof callStructuredLlm;
 }) {
   const loadedSkills = loadDistilledSkills(params.skillDirs);
   const compactSkills = loadedSkills.map((s) => ({
@@ -822,7 +860,8 @@ export async function mergeSkills(params: {
     skillsJson: JSON.stringify(compactSkills, null, 2),
   });
 
-  const { object: synthesis } = await callStructuredLlm({
+  const invokeLlm = params.llmCall ?? callStructuredLlm;
+  const { object: synthesis } = await invokeLlm({
     stage: "merge_synthesizer",
     modelId: params.modelId,
     reasoningEffort: params.reasoningEffort,
@@ -833,11 +872,44 @@ export async function mergeSkills(params: {
     budget: params.budget,
   });
 
+  // Architectural tensions between the synthesized candidates: opposing
+  // mechanisms from different repos must surface as a decision matrix,
+  // not as contradictory flat rules.
+  const sourceRepoByKey = new Map<string, string>();
+  for (const skill of loadedSkills) {
+    for (const p of skill.patterns) {
+      sourceRepoByKey.set(`${p.sourceSkillId}::${p.patternId}`, p.sourceRepoName);
+    }
+  }
+  const sourceReposByPlanId = new Map<string, string[]>(
+    synthesis.mergedPatterns.map((plan) => [
+      plan.id,
+      Array.from(
+        new Set(
+          plan.snippetRefs
+            .map((ref) => sourceRepoByKey.get(`${ref.sourceSkillId}::${ref.patternId}`))
+            .filter((repo): repo is string => repo !== undefined),
+        ),
+      ),
+    ]),
+  );
+  const tensions = await detectMergeTensions({
+    plans: synthesis.mergedPatterns,
+    sourceReposByPlanId,
+    operatingConstraints: synthesis.operatingConstraints,
+    modelId: params.modelId,
+    reasoningEffort: params.reasoningEffort,
+    codexPath: params.codexPath,
+    budget: params.budget,
+    llmCall: params.llmCall,
+  });
+
   const compiled = compileMergedPlaybook({
     loadedSkills,
     synthesis,
     outputSlug: params.outputSlug,
     maxPatterns: params.maxPatterns,
+    tensions,
   });
 
   return { loadedSkills, ...compiled };

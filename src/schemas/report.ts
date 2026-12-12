@@ -5,7 +5,7 @@ import { EscalationDetailSchema, NoveltyDetailSchema, NoveltyJudgeOutputSchema, 
 import { RepoProfileSchema } from "./repo-profile";
 
 export const StageCostSchema = z.object({
-  stage: z.enum(["miner", "miner_drilldown", "semantic_grounder", "novelty_baseline", "novelty_adversary", "novelty_judge", "novelty_hint", "breakage_prover", "injection_scan", "merge_synthesizer", "incremental_updater"]),
+  stage: z.enum(["miner", "miner_drilldown", "semantic_grounder", "novelty_baseline", "novelty_adversary", "novelty_judge", "novelty_hint", "breakage_prover", "injection_scan", "merge_synthesizer", "merge_tensions", "incremental_updater"]),
   model: z.string(),
   inputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
@@ -113,6 +113,15 @@ export const MergedSourceInfoSchema = z.object({
   worktreeStatus: RepoProfileSchema.shape.worktreeStatus,
 });
 
+/** Cross-repo architectural tension recorded at merge time; resolved iff a distinguishing constraint governs the choice. */
+export const MergeTensionReportSchema = z.object({
+  patternA: z.string().min(1),
+  patternB: z.string().min(1),
+  tension: z.string().min(1),
+  distinguishingConstraint: z.string().min(1).optional(),
+  resolved: z.boolean(),
+});
+
 export const KeptNoveltyAuditSchema = z.object({
   patternId: z.string(),
   audit: NoveltyJudgeOutputSchema.extend({
@@ -183,6 +192,8 @@ export const DistillReportSchema = z.object({
   drillDown: DrillDownReportSchema.optional(),
   partialOverlapPatterns: z.array(PartialOverlapPatternLogSchema).optional(),
   mergedFrom: z.array(MergedSourceInfoSchema).optional(),
+  /** Cross-repo architectural tensions detected at merge time (additive; absent when none). */
+  mergeTensions: z.array(MergeTensionReportSchema).optional(),
   updateHistory: z.array(UpdateHistoryEntrySchema).optional(),
   operatingConstraints: z.array(z.string()).optional(),
   transferableRules: z.array(z.object({ patternId: z.string(), rule: z.string() })).optional(),
@@ -204,4 +215,5 @@ export type DroppedPatternLog = z.infer<typeof DroppedPatternLogSchema>;
 export type SemanticGroundingNote = z.infer<typeof SemanticGroundingNoteSchema>;
 export type UpdateHistoryEntry = z.infer<typeof UpdateHistoryEntrySchema>;
 export type MergedSourceInfo = z.infer<typeof MergedSourceInfoSchema>;
+export type MergeTensionReport = z.infer<typeof MergeTensionReportSchema>;
 export type DistillReport = z.infer<typeof DistillReportSchema>;

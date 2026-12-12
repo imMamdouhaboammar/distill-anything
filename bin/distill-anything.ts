@@ -567,6 +567,7 @@ function writeMergedArtifacts(
     groundingFailures: 0,
     patternsKept: merged.compiledPatterns.length,
     patternsDropped: merged.droppedPatterns,
+    ...(merged.mergeTensions.length > 0 ? { mergeTensions: merged.mergeTensions } : {}),
     noveltyGateSkipped: true,
     mergedFrom: merged.loadedSkills.map((s) => ({
       skillSlug: s.report.profile.skillSlug,

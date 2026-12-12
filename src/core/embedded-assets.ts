@@ -9,6 +9,7 @@
 import findingsStructurer from "../../prompts/findings-structurer.md" with { type: "text" };
 import incrementalUpdater from "../../prompts/incremental-updater.md" with { type: "text" };
 import mergeSynthesizer from "../../prompts/merge-synthesizer.md" with { type: "text" };
+import mergeTensions from "../../prompts/merge-tensions.md" with { type: "text" };
 import minerSystem from "../../prompts/miner-system.md" with { type: "text" };
 import minerTestsSystem from "../../prompts/miner-tests-system.md" with { type: "text" };
 import minerTestsUser from "../../prompts/miner-tests-user.md" with { type: "text" };
@@ -38,6 +39,7 @@ export const EMBEDDED_PROMPTS: Record<string, string> = {
   "findings-structurer.md": findingsStructurer,
   "incremental-updater.md": incrementalUpdater,
   "merge-synthesizer.md": mergeSynthesizer,
+  "merge-tensions.md": mergeTensions,
   "miner-system.md": minerSystem,
   "miner-tests-system.md": minerTestsSystem,
   "miner-tests-user.md": minerTestsUser,
