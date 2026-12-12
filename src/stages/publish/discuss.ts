@@ -1,8 +1,6 @@
-import { readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { join } from "node:path";
 import { extractGitHubRepo, formatGitHubOwnerMention } from "../../core/attribution";
-import { DEFAULT_AWESOME_REPO, validateSkillDirForPublish } from "./publisher";
+import { DEFAULT_AWESOME_REPO, inspectPublishArtifact, type PublishSnapshot } from "./publisher";
 
 export class DiscussError extends Error {
   constructor(message: string) {
@@ -179,6 +177,7 @@ export function buildNewDiscussionUrl(params: {
 
 export function buildDiscussionContent(params: {
   skillDir: string;
+  snapshot?: PublishSnapshot | undefined;
   awesomeRepo?: string | undefined;
   awesomeBranch?: string | undefined;
   published?: boolean | undefined;
@@ -189,8 +188,8 @@ export function buildDiscussionContent(params: {
   body: string;
   mentionedOwners: string[];
 } {
-  const { absDir, report } = validateSkillDirForPublish(params.skillDir);
-  const skillMd = readFileSync(join(absDir, "SKILL.md"), "utf8");
+  const { files, report } = params.snapshot ?? inspectPublishArtifact(params.skillDir);
+  const skillMd = files.find((file) => file.relativePath === "SKILL.md")!.content;
   const { profile } = report;
   const sourceRef = extractGitHubRepo(profile.source);
   const mentionedOwners = extractOwnerMentionsFromSkillMd(skillMd, profile.source);
@@ -319,9 +318,10 @@ export function openSkillDiscussion(params: {
   openBrowser?: boolean | undefined;
   graphqlRunner?: GraphqlRunner | undefined;
   browserOpener?: BrowserOpener | undefined;
+  content?: ReturnType<typeof buildDiscussionContent> | undefined;
 }): DiscussResult {
   const target = params.target ?? "auto";
-  const content = buildDiscussionContent({
+  const content = params.content ?? buildDiscussionContent({
     skillDir: params.skillDir,
     awesomeRepo: params.awesomeRepo,
     awesomeBranch: params.awesomeBranch,

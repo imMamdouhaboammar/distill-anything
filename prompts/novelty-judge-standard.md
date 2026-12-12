@@ -38,3 +38,8 @@ Transferable Rule: {{transferableRule}}
 GIT EVOLUTION OF CITED FILES (history evidence only — a mechanism that replaced a failing approach or needed repeated fixes may support novelty, but history alone never proves it):
 {{gitEvolution}}
 {{/if}}
+{{#if structuralEvidence}}
+
+STRUCTURAL EVIDENCE:
+{{structuralEvidence}}
+{{/if}}

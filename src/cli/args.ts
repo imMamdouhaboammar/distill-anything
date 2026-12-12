@@ -29,6 +29,7 @@ const SharedOptionsShape = {
   gitDepth: z.coerce.number().int().positive().max(2000).default(150),
   skipNovelty: z.boolean().default(false),
   evalGate: EvalGateModeSchema.default("off"),
+  constraintProbe: z.boolean().default(false),
   thoroughNovelty: z.boolean().default(false),
   noSemanticGrounding: z.boolean().default(false),
   noBreakageProof: z.boolean().default(false),
@@ -75,6 +76,12 @@ export const CliRepoOptionsSchema = z
     update: z.boolean().default(false),
   })
   .superRefine((val, ctx) => {
+    if (val.constraintProbe && (!val.thoroughNovelty || val.skipNovelty)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["constraintProbe"], message: "--constraint-probe requires --thorough-novelty without --skip-novelty." });
+    }
+    if (val.constraintProbe && (val.update || val.dryRun)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["constraintProbe"], message: "--constraint-probe requires a full distillation, not --update or --dry-run." });
+    }
     if (val.evalGate !== "off" && (val.update || val.dryRun)) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -124,6 +131,9 @@ export const CliFromFindingsOptionsSchema = z
     minNovelty: MinNoveltySchema.default(3),
   })
   .superRefine((val, ctx) => {
+    if (val.constraintProbe && (!val.thoroughNovelty || val.skipNovelty)) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["constraintProbe"], message: "--constraint-probe requires --thorough-novelty without --skip-novelty." });
+    }
     if (!val.repo && !val.allowUngrounded) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -327,7 +337,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--category <name>", "Discussion category name or slug (e.g. \"Show and tell\", \"General\")")
     .option("--awesome-repo <repo>", "Awesome repository linked in the discussion body")
     .option("--open", "Open pre-filled New Discussion page in browser instead of calling GitHub API", false)
-    .option("--dry-run", "Preview generated discussion title, body, mentions, and URL without posting", false)
+    .option("--dry-run", "Preview the discussion locally without posting or opening a URL", false)
     .option("--json", "Emit machine-readable JSON result to stdout", false)
     .action((skillDir: string, _opts: Record<string, unknown>, cmd: Command) => {
       const opts = cmd.optsWithGlobals<Record<string, unknown>>();
@@ -364,6 +374,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--git-depth <n>", "Shallow clone depth for remote repositories", "150")
     .option("--min-novelty <1-5>", "Minimum novelty score (1-5) required to keep a pattern (default: 3)")
     .option("--skip-novelty", "Bypass Stage 4 (marks output unverified)", false)
+    .option("--constraint-probe", "Experimental: test recall with matched constraints and a small hint (requires --thorough-novelty)")
     .option("--eval-gate [mode]", "Run the A/B eval gate over kept patterns: report (default when bare) records model-graded results on whole-skill tasks; strict drops failures and retests survivors")
     .option("--no-semantic-grounding", "Skip semantic verification of patterns against their cited code")
     .option("--no-breakage-proof", "Skip the counterfactual breakage proof for novelty-passing patterns")
@@ -402,6 +413,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
         minNovelty: opts.minNovelty,
         skipNovelty: Boolean(opts.skipNovelty),
         evalGate: normalizeEvalGate(opts.evalGate),
+        constraintProbe: Boolean(opts.constraintProbe),
         thoroughNovelty: Boolean(opts.thoroughNovelty),
         noSemanticGrounding: opts.semanticGrounding === false,
         noBreakageProof: opts.breakageProof === false,
@@ -436,6 +448,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--git-depth <n>", "Shallow clone depth for remote repositories", "150")
     .option("--min-novelty <1-5>", "Minimum novelty score (1-5) required to keep a pattern (default: 3)")
     .option("--skip-novelty", "Bypass Stage 4 (marks output unverified)", false)
+    .option("--constraint-probe", "Experimental: test recall with matched constraints and a small hint (requires --thorough-novelty)")
     .option("--eval-gate [mode]", "Run the A/B eval gate over kept patterns: report (default when bare) records model-graded results on whole-skill tasks; strict drops failures and retests survivors")
     .option("--no-semantic-grounding", "Skip semantic verification of patterns against their cited code")
     .option("--no-breakage-proof", "Skip the counterfactual breakage proof for novelty-passing patterns")
@@ -478,6 +491,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
         minNovelty: opts.minNovelty,
         skipNovelty: Boolean(opts.skipNovelty),
         evalGate: normalizeEvalGate(opts.evalGate),
+        constraintProbe: Boolean(opts.constraintProbe),
         thoroughNovelty: Boolean(opts.thoroughNovelty),
         noSemanticGrounding: opts.semanticGrounding === false,
         noBreakageProof: opts.breakageProof === false,

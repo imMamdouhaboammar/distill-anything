@@ -536,3 +536,21 @@ The A/B evaluation harness (`src/eval/runner.ts`) runs Control (no skill) versus
 ## License
 
 [MIT](LICENSE)
+
+### Outbound screening
+
+Local compilation is not publication approval. Before an automatic or explicit
+publish, the CLI screens the complete captured skill files and report; discussion
+submission and prefilled browser opening also screen the actual discussion text.
+An incomplete, oversized, unavailable, or flagged screen blocks that outward action
+and leaves the local artifact available for review. Screening does not grant tools
+or certify that content is safe, and a stored report never replaces a fresh screen.
+Explicit publish and discuss use the configured Codex judge (or the Codex default
+when unconfigured). A discussion dry run remains local and does not open a URL.
+
+`--thorough-novelty --constraint-probe` is an opt-in recall experiment
+on a full distillation. Its extra calls use miner-reported operating constraints
+and a small hint. Those results are model judgments, not proof of reproduction.
+All retained tiers keep canonical pattern files and complete anti-triggers.
+AST shape similarity is measured separately where inexpensive; it is advice to
+the novelty judge, never a reason to discard a pattern by itself.
