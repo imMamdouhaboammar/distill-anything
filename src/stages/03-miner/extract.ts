@@ -1,11 +1,12 @@
 import type { SignalBundle } from "../../schemas/signal-bundle";
 import { PatternMiningOutputSchema, type CandidatePattern } from "../../schemas/pattern";
-import type { DroppedPatternLog } from "../../schemas/report";
+import type { ClusterCoverage, DroppedPatternLog } from "../../schemas/report";
 import type { BudgetLedger } from "../../core/budget";
 import type { ReasoningEffort } from "../../core/config";
 import { callStructuredLlm } from "../../core/llm";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { formatCommitBlock } from "../02-signals/git-miner";
+import { dedupePatterns, partitionCoreFiles, type FileCluster } from "./cluster";
 import { groundCandidatePatterns } from "./grounder";
 
 export class GroundingFailureError extends Error {
@@ -22,6 +23,31 @@ export interface MiningResult {
   totalCandidatesExtracted: number;
   groundingFailures: number;
   droppedByGrounder: DroppedPatternLog[];
+  /** Per-cluster coverage; present only when clustered mining ran. */
+  clusters?: ClusterCoverage[];
+}
+
+interface MineParams {
+  bundle: SignalBundle;
+  analysisRoot: string;
+  modelId: string;
+  reasoningEffort?: ReasoningEffort | undefined;
+  codexPath?: string | undefined;
+  budget: BudgetLedger;
+  llmCall?: typeof callStructuredLlm;
+  /** Mine one call per subsystem cluster instead of one bundle-wide call. */
+  clustered?: boolean;
+}
+
+interface BundleMiningOutcome {
+  succeeded: boolean;
+  repoDomainSummary: string;
+  operatingConstraints: string[];
+  groundedPatterns: CandidatePattern[];
+  totalExtracted: number;
+  groundingFailures: number;
+  dropped: DroppedPatternLog[];
+  lastDroppedCount: number;
 }
 
 function buildMinerUserPrompt(bundle: SignalBundle, groundingFeedback?: string): string {
@@ -50,26 +76,27 @@ function buildMinerUserPrompt(bundle: SignalBundle, groundingFeedback?: string):
   });
 }
 
-/** Runs Stage 3 Pattern Mining with one automatic grounding-repair retry if >50% fail. */
-export async function minePatterns(params: {
-  bundle: SignalBundle;
-  analysisRoot: string;
-  modelId: string;
-  reasoningEffort?: ReasoningEffort | undefined;
-  codexPath?: string | undefined;
-  budget: BudgetLedger;
-  llmCall?: typeof callStructuredLlm;
-}): Promise<MiningResult> {
-  const systemPrompt = loadPromptTemplate("miner-system.md");
+/**
+ * Mines one bundle view with one automatic grounding-repair retry if >50%
+ * fail. Never throws on grounding failure; the caller decides whether a
+ * failed outcome is fatal (single-bundle mode) or just recorded (clustered).
+ */
+async function mineBundleView(
+  params: MineParams,
+  bundle: SignalBundle,
+  systemPrompt: string,
+): Promise<BundleMiningOutcome> {
   const invokeLlm = params.llmCall ?? callStructuredLlm;
   let feedback: string | undefined;
   let lastDropped: DroppedPatternLog[] = [];
   let totalExtracted = 0;
   let totalGroundingFailures = 0;
   const allDropped: DroppedPatternLog[] = [];
+  let lastSummary = "";
+  let lastConstraints: string[] = [];
 
   for (let attempt = 0; attempt < 2; attempt++) {
-    const userPrompt = buildMinerUserPrompt(params.bundle, feedback);
+    const userPrompt = buildMinerUserPrompt(bundle, feedback);
     const { object } = await invokeLlm({
       stage: "miner",
       modelId: params.modelId,
@@ -83,7 +110,9 @@ export async function minePatterns(params: {
     });
 
     totalExtracted += object.patterns.length;
-    const hasSourceFiles = params.bundle.files.some((f) => f.bucket === "core_architecture");
+    lastSummary = object.repoDomainSummary;
+    lastConstraints = object.operatingConstraints;
+    const hasSourceFiles = bundle.files.some((f) => f.bucket === "core_architecture");
     const grounded = groundCandidatePatterns(object.patterns, params.analysisRoot, {
       requireSourceCitation: hasSourceFiles,
     });
@@ -93,12 +122,14 @@ export async function minePatterns(params: {
 
     if (grounded.failureRate <= 0.5 && grounded.groundedPatterns.length > 0) {
       return {
+        succeeded: true,
         repoDomainSummary: object.repoDomainSummary,
         operatingConstraints: object.operatingConstraints,
         groundedPatterns: grounded.groundedPatterns,
-        totalCandidatesExtracted: totalExtracted,
+        totalExtracted,
         groundingFailures: totalGroundingFailures,
-        droppedByGrounder: allDropped,
+        dropped: allDropped,
+        lastDroppedCount: lastDropped.length,
       };
     }
 
@@ -107,7 +138,134 @@ export async function minePatterns(params: {
     }
   }
 
-  throw new GroundingFailureError(
-    `Grounding failed on retry (${lastDropped.length} patterns dropped).`,
-  );
+  return {
+    succeeded: false,
+    repoDomainSummary: lastSummary,
+    operatingConstraints: lastConstraints,
+    groundedPatterns: [],
+    totalExtracted,
+    groundingFailures: totalGroundingFailures,
+    dropped: allDropped,
+    lastDroppedCount: lastDropped.length,
+  };
+}
+
+/** Bundle view for one cluster: its core files plus the shared context. */
+function clusterBundleView(bundle: SignalBundle, cluster: FileCluster): SignalBundle {
+  const shared = bundle.files.filter((f) => f.bucket !== "core_architecture");
+  const files = [...cluster.files, ...shared];
+  const totalTokens =
+    files.reduce((sum, f) => sum + f.tokenCount, 0) +
+    bundle.commits.reduce((sum, c) => sum + c.tokenCount, 0);
+  return { ...bundle, files, totalTokens };
+}
+
+async function mineClustered(
+  params: MineParams,
+  clusters: FileCluster[],
+  systemPrompt: string,
+): Promise<MiningResult> {
+  const outcomes: BundleMiningOutcome[] = [];
+  for (const cluster of clusters) {
+    outcomes.push(await mineBundleView(params, clusterBundleView(params.bundle, cluster), systemPrompt));
+  }
+
+  const succeeded = outcomes.filter((o) => o.succeeded);
+  if (succeeded.length === 0) {
+    const last = outcomes[outcomes.length - 1];
+    throw new GroundingFailureError(
+      `Grounding failed on retry (${last?.lastDroppedCount ?? 0} patterns dropped).`,
+    );
+  }
+
+  const preDedupe: CandidatePattern[] = [];
+  const clusterOf = new Map<CandidatePattern, string>();
+  outcomes.forEach((outcome, i) => {
+    if (!outcome.succeeded) return;
+    for (const pattern of outcome.groundedPatterns) {
+      preDedupe.push(pattern);
+      clusterOf.set(pattern, clusters[i]?.name ?? "");
+    }
+  });
+  const groundedPatterns = dedupePatterns(preDedupe);
+
+  const coverage: ClusterCoverage[] = clusters.map((cluster, i) => {
+    const outcome = outcomes[i];
+    return {
+      name: cluster.name,
+      files: cluster.files.length,
+      candidates: outcome?.totalExtracted ?? 0,
+      grounded: groundedPatterns.filter((p) => clusterOf.get(p) === cluster.name).length,
+      dropped: outcome?.dropped.length ?? 0,
+    };
+  });
+
+  const first = succeeded[0];
+  const constraints: string[] = [];
+  for (const outcome of succeeded) {
+    for (const constraint of outcome.operatingConstraints) {
+      if (!constraints.includes(constraint) && constraints.length < 5) constraints.push(constraint);
+    }
+  }
+
+  return {
+    repoDomainSummary: first?.repoDomainSummary ?? "",
+    operatingConstraints: constraints,
+    groundedPatterns,
+    totalCandidatesExtracted: outcomes.reduce((sum, o) => sum + o.totalExtracted, 0),
+    groundingFailures: outcomes.reduce((sum, o) => sum + o.groundingFailures, 0),
+    droppedByGrounder: outcomes.flatMap((o) => o.dropped),
+    clusters: coverage,
+  };
+}
+
+/** Runs Stage 3 Pattern Mining with one automatic grounding-repair retry if >50% fail. */
+export async function minePatterns(params: MineParams): Promise<MiningResult> {
+  const systemPrompt = loadPromptTemplate("miner-system.md");
+
+  if (params.clustered) {
+    const coreFiles = params.bundle.files.filter((f) => f.bucket === "core_architecture");
+    const clusters = partitionCoreFiles(coreFiles);
+    if (clusters.length > 1) {
+      return mineClustered(params, clusters, systemPrompt);
+    }
+    // One cluster (or none): fall through to the single-call path so mining
+    // behavior is identical; coverage is synthesized from its outcome below.
+    const outcome = await mineBundleView(params, params.bundle, systemPrompt);
+    if (!outcome.succeeded) {
+      throw new GroundingFailureError(
+        `Grounding failed on retry (${outcome.lastDroppedCount} patterns dropped).`,
+      );
+    }
+    return {
+      repoDomainSummary: outcome.repoDomainSummary,
+      operatingConstraints: outcome.operatingConstraints,
+      groundedPatterns: outcome.groundedPatterns,
+      totalCandidatesExtracted: outcome.totalExtracted,
+      groundingFailures: outcome.groundingFailures,
+      droppedByGrounder: outcome.dropped,
+      clusters: clusters.map((cluster) => ({
+        name: cluster.name,
+        files: cluster.files.length,
+        candidates: outcome.totalExtracted,
+        grounded: outcome.groundedPatterns.length,
+        dropped: outcome.dropped.length,
+      })),
+    };
+  }
+
+  const outcome = await mineBundleView(params, params.bundle, systemPrompt);
+  if (!outcome.succeeded) {
+    throw new GroundingFailureError(
+      `Grounding failed on retry (${outcome.lastDroppedCount} patterns dropped).`,
+    );
+  }
+  return {
+    repoDomainSummary: outcome.repoDomainSummary,
+    operatingConstraints: outcome.operatingConstraints,
+    groundedPatterns: outcome.groundedPatterns,
+    totalCandidatesExtracted: outcome.totalExtracted,
+    groundingFailures: outcome.groundingFailures,
+    droppedByGrounder: outcome.dropped,
+  };
 }

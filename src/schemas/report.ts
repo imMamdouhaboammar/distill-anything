@@ -28,6 +28,15 @@ export const PartialOverlapPatternLogSchema = z.object({
 
 export const GroundingModeSchema = z.enum(["verified_disk", "ungrounded_notes"]);
 
+/** Per-cluster mining coverage recorded when clustered mining runs. */
+export const ClusterCoverageSchema = z.object({
+  name: z.string(),
+  files: z.number().int().nonnegative(),
+  candidates: z.number().int().nonnegative(),
+  grounded: z.number().int().nonnegative(),
+  dropped: z.number().int().nonnegative(),
+});
+
 export const UpdateHistoryEntrySchema = z.object({
   fromSha: z.string(),
   toSha: z.string(),
@@ -62,6 +71,7 @@ export const DistillReportSchema = z.object({
   groundingFailures: z.number().int().nonnegative(),
   patternsKept: z.number().int().nonnegative(),
   patternsDropped: z.array(DroppedPatternLogSchema),
+  clusters: z.array(ClusterCoverageSchema).optional(),
   partialOverlapPatterns: z.array(PartialOverlapPatternLogSchema).optional(),
   mergedFrom: z.array(MergedSourceInfoSchema).optional(),
   updateHistory: z.array(UpdateHistoryEntrySchema).optional(),
@@ -73,6 +83,7 @@ export const DistillReportSchema = z.object({
 });
 
 export type GroundingMode = z.infer<typeof GroundingModeSchema>;
+export type ClusterCoverage = z.infer<typeof ClusterCoverageSchema>;
 export type StageCost = z.infer<typeof StageCostSchema>;
 export type DroppedPatternLog = z.infer<typeof DroppedPatternLogSchema>;
 export type UpdateHistoryEntry = z.infer<typeof UpdateHistoryEntrySchema>;

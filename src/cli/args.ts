@@ -61,6 +61,7 @@ export const CliRepoOptionsSchema = z.object({
   minNovelty: MinNoveltySchema.default(3),
   maxFiles: z.coerce.number().int().positive().max(100).default(40),
   maxCommits: z.coerce.number().int().nonnegative().max(50).default(25),
+  clustered: z.boolean().default(false),
   dryRun: z.boolean().default(false),
   update: z.boolean().default(false),
 });
@@ -365,6 +366,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
     .option("--max-budget <usd>", "Hard USD cap", "10.00")
     .option("--max-files <n>", "Maximum source files included in SignalBundle", "40")
     .option("--max-commits <n>", "Maximum high-signal git diffs included in SignalBundle", "25")
+    .option("--clustered", "Mine patterns per subsystem cluster (one miner call per cluster) instead of one bundle-wide call", false)
     .option("--git-depth <n>", "Shallow clone depth for remote repositories", "150")
     .option("--min-novelty <1-5>", "Minimum novelty score (1-5) required to keep a pattern (default: 3)")
     .option("--skip-novelty", "Bypass Stage 4 (marks output unverified)", false)
@@ -397,6 +399,7 @@ export function parseCliArgs(argv: string[]): CliOptions {
         maxBudget: opts.maxBudget,
         maxFiles: opts.maxFiles,
         maxCommits: opts.maxCommits,
+        clustered: Boolean(opts.clustered),
         gitDepth: opts.gitDepth,
         minNovelty: opts.minNovelty,
         skipNovelty: Boolean(opts.skipNovelty),

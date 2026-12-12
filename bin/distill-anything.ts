@@ -705,6 +705,9 @@ function writeDistillReport(params: {
   if (params.partialOverlapPatterns && params.partialOverlapPatterns.length > 0) {
     report.partialOverlapPatterns = params.partialOverlapPatterns;
   }
+  if (params.mined.clusters) {
+    report.clusters = params.mined.clusters;
+  }
   writeFileSync(join(params.outSkillDir, "distill-report.json"), JSON.stringify(report, null, 2));
   return report;
 }
@@ -765,6 +768,7 @@ async function runRepoOrFindingsMining(
       reasoningEffort: exec.effectiveReasoning,
       codexPath: exec.codexPath,
       budget,
+      clustered: options.clustered,
     });
     return { ingest, profile: bundle.profile, mined, groundingMode: "verified_disk" };
   }
