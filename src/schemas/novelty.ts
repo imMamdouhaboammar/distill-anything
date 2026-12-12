@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { BreakageCaseSchema } from "./breakage-proof";
 import { CandidatePatternSchema } from "./pattern";
 
 export const NoveltyJudgeOutputSchema = z.object({
@@ -43,6 +44,7 @@ export const NoveltyDetailSchema = z.object({
 const EvaluatedAuditSchema = NoveltyJudgeOutputSchema.extend({
   status: z.literal("evaluated").optional(),
   noveltyDetail: NoveltyDetailSchema.optional(),
+  breakageCase: BreakageCaseSchema.optional(),
 });
 const UnevaluatedAuditSchema = z.object({
   status: z.literal("skipped"),

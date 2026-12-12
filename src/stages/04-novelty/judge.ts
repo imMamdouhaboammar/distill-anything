@@ -1,4 +1,5 @@
 import type { CandidatePattern } from "../../schemas/pattern";
+import type { BreakageCase } from "../../schemas/breakage-proof";
 import {
   NoveltyAdversaryOutputSchema,
   NoveltyJudgeOutputSchema,
@@ -12,6 +13,7 @@ import type { ReasoningEffort } from "../../core/config";
 import { callStructuredLlm } from "../../core/llm";
 import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { BASELINE_FRAMINGS, generateBlindBaseline, type BlindBaseline } from "./baseline";
+import { proveBreakageCase, type BreakageProverLlm, type EdgeCaseTestEvidence } from "./breakage-prover";
 
 export function passesNoveltyThreshold(audit: NoveltyJudgeOutput, minNovelty = 4): boolean {
   return (
@@ -66,12 +68,14 @@ interface NoveltyEvaluation {
     ReturnType<typeof callStructuredLlm<typeof NoveltyAdversaryOutputSchema>>;
   score: (params: Parameters<typeof callStructuredLlm<typeof NoveltyJudgeOutputSchema>>[0]) =>
     ReturnType<typeof callStructuredLlm<typeof NoveltyJudgeOutputSchema>>;
+  prover: BreakageProverLlm;
 }
 
 const defaultEvaluation: NoveltyEvaluation = {
   baseline: generateBlindBaseline,
   adversary: callStructuredLlm,
   score: callStructuredLlm,
+  prover: callStructuredLlm,
 };
 
 const JUDGE_SAMPLES = 3;
@@ -159,7 +163,13 @@ export async function runNoveltyGate(params: {
   minNovelty?: number;
   groundingVerified: boolean;
   thorough?: boolean | undefined;
-}, evaluateOverride: Partial<NoveltyEvaluation> = {}): Promise<{ kept: VerifiedPattern[]; dropped: DroppedPatternLog[] }> {
+  /** Repo operating constraints; the prover's only allowed budget source. */
+  operatingConstraints?: string[] | undefined;
+  /** Edge-case test evidence for corroboration checks. */
+  edgeCaseTests?: EdgeCaseTestEvidence[] | undefined;
+  /** Skip the counterfactual breakage proof (recorded in the report). */
+  skipBreakageProof?: boolean | undefined;
+}, evaluateOverride: Partial<NoveltyEvaluation> = {}): Promise<{ kept: VerifiedPattern[]; dropped: DroppedPatternLog[]; breakageProofSkipped: boolean }> {
   const evaluate: NoveltyEvaluation = { ...defaultEvaluation, ...evaluateOverride };
   const judgeTemplate = loadPromptTemplate(params.thorough ? "novelty-judge.md" : "novelty-judge-standard.md");
   const adversaryTemplate = loadPromptTemplate("novelty-adversary.md");
@@ -244,19 +254,13 @@ export async function runNoveltyGate(params: {
 
   const kept: VerifiedPattern[] = [];
   const dropped: DroppedPatternLog[] = [];
+  const breakageProofSkipped = params.skipBreakageProof ?? false;
 
   for (const ev of evaluations) {
     const keep = passesNoveltyThreshold(ev.audit, minNovelty);
     // The deterministic gate governs: normalize the recorded verdict so the audit trail agrees with the threshold decision.
     const audit: NoveltyJudgeOutput = { ...ev.audit, verdict: keep ? "keep" : "drop" };
-    if (keep) {
-      kept.push({
-        pattern: ev.pattern,
-        groundingVerified: params.groundingVerified,
-        blindBaselineSummary: ev.blindBaselines,
-        audit: { ...audit, status: "evaluated", ...(ev.detail ? { noveltyDetail: ev.detail } : {}) },
-      });
-    } else {
+    if (!keep) {
       dropped.push({
         patternId: ev.pattern.id,
         title: ev.pattern.title,
@@ -265,8 +269,50 @@ export async function runNoveltyGate(params: {
         noveltyScore: audit.noveltyScore,
         ...(ev.detail ? { noveltyDetail: ev.detail } : {}),
       });
+      continue;
     }
+
+    // Counterfactual breakage proof (issue #188): novelty alone is not
+    // value — a kept pattern must name where the baseline actually breaks.
+    let breakageCase: BreakageCase | undefined;
+    if (!breakageProofSkipped) {
+      const proof = await proveBreakageCase({
+        pattern: ev.pattern,
+        baselines: ev.blindBaselines,
+        operatingConstraints: params.operatingConstraints ?? [],
+        edgeCaseTests: params.edgeCaseTests ?? [],
+        modelId: params.judgeModelId,
+        reasoningEffort: params.judgeReasoningEffort,
+        codexPath: params.codexPath,
+        budget: params.budget,
+        llmCall: evaluate.prover,
+      });
+      if (!proof.proven) {
+        dropped.push({
+          patternId: ev.pattern.id,
+          title: ev.pattern.title,
+          stage: "breakage_proof",
+          reason: proof.reason,
+          noveltyScore: audit.noveltyScore,
+          ...(ev.detail ? { noveltyDetail: ev.detail } : {}),
+        });
+        continue;
+      }
+      breakageCase = proof.breakageCase;
+    }
+
+    kept.push({
+      pattern: ev.pattern,
+      groundingVerified: params.groundingVerified,
+      blindBaselineSummary: ev.blindBaselines,
+      audit: {
+        ...audit,
+        status: "evaluated",
+        ...(ev.detail ? { noveltyDetail: ev.detail } : {}),
+        ...(breakageCase ? { breakageCase } : {}),
+      },
+    });
   }
 
-  return { kept, dropped };
+  return { kept, dropped, breakageProofSkipped };
 }

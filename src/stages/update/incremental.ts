@@ -412,6 +412,7 @@ export async function applyIncrementalDecisions(params: {
   minNovelty: number;
   skipNovelty: boolean;
   thoroughNovelty?: boolean | undefined;
+  skipBreakageProof?: boolean | undefined;
 }): Promise<{
   promoted: number;
   added: number;
@@ -510,6 +511,10 @@ export async function applyIncrementalDecisions(params: {
         minNovelty: params.minNovelty,
         groundingVerified: true,
         thorough: params.thoroughNovelty,
+        operatingConstraints: prior.operatingConstraints,
+        // Update runs have no signal bundle; corroboration stays unverified/none.
+        edgeCaseTests: [],
+        skipBreakageProof: params.skipBreakageProof,
       });
       verifiedAdditions = novelty.kept;
       updateDropped.push(...novelty.dropped);
@@ -576,6 +581,7 @@ export async function applyIncrementalDecisions(params: {
     patternsKept: finalPatterns.length,
     noveltyGateSkipped,
     semanticGroundingSkipped: true,
+    breakageProofSkipped: params.skipBreakageProof ?? false,
     costs: [...params.report.costs, ...params.budget.getEntries()],
     totalCostUsd: Number((params.report.totalCostUsd + params.budget.getTotalCostUsd()).toFixed(6)),
     skillIndexTokens,
@@ -616,6 +622,7 @@ export async function runIncrementalUpdate(params: {
   minNovelty: number;
   skipNovelty: boolean;
   thoroughNovelty?: boolean | undefined;
+  skipBreakageProof?: boolean | undefined;
 }): Promise<IncrementalRunOutcome> {
   const outSkillDir = resolve(params.outDir, params.skillSlug);
   const reportPath = join(outSkillDir, "distill-report.json");
@@ -748,6 +755,7 @@ export async function runIncrementalUpdate(params: {
     minNovelty: params.minNovelty,
     skipNovelty: params.skipNovelty,
     thoroughNovelty: params.thoroughNovelty,
+    skipBreakageProof: params.skipBreakageProof,
   });
 
   return {

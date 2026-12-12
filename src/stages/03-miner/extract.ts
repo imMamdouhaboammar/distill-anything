@@ -8,6 +8,7 @@ import { loadPromptTemplate, renderTemplate } from "../../core/prompts";
 import { formatCommitBlock } from "../02-signals/git-miner";
 import { dedupePatterns, partitionCoreFiles, type FileCluster } from "./cluster";
 import { groundCandidatePatterns } from "./grounder";
+import { edgeCaseTestEvidence, type EdgeCaseTestEvidence } from "../04-novelty/breakage-prover";
 import { verifyPatternsSemantically } from "./semantic-grounder";
 
 export class GroundingFailureError extends Error {
@@ -27,6 +28,8 @@ export interface MiningResult {
   droppedBySemanticGrounder: DroppedPatternLog[];
   semanticGroundingNotes: SemanticGroundingNote[];
   semanticGroundingSkipped: boolean;
+  /** Edge-case test evidence from the bundle, for breakage-proof corroboration. */
+  edgeCaseTests: EdgeCaseTestEvidence[];
   /** Per-cluster coverage; present only when clustered mining ran. */
   clusters?: ClusterCoverage[];
 }
@@ -240,6 +243,7 @@ async function mineClustered(
     droppedBySemanticGrounder: outcomes.flatMap((o) => o.semanticDropped),
     semanticGroundingNotes: outcomes.flatMap((o) => o.semanticNotes),
     semanticGroundingSkipped: params.skipSemanticGrounding ?? false,
+    edgeCaseTests: edgeCaseTestEvidence(params.bundle.files),
     clusters: coverage,
   };
 }
@@ -272,6 +276,7 @@ export async function minePatterns(params: MineParams): Promise<MiningResult> {
       droppedBySemanticGrounder: outcome.semanticDropped,
       semanticGroundingNotes: outcome.semanticNotes,
       semanticGroundingSkipped: params.skipSemanticGrounding ?? false,
+      edgeCaseTests: edgeCaseTestEvidence(params.bundle.files),
       clusters: clusters.map((cluster) => ({
         name: cluster.name,
         files: cluster.files.length,
@@ -298,5 +303,6 @@ export async function minePatterns(params: MineParams): Promise<MiningResult> {
     droppedBySemanticGrounder: outcome.semanticDropped,
     semanticGroundingNotes: outcome.semanticNotes,
     semanticGroundingSkipped: params.skipSemanticGrounding ?? false,
+    edgeCaseTests: edgeCaseTestEvidence(params.bundle.files),
   };
 }

@@ -35,6 +35,15 @@ const evaluate = {
   }),
   baseline: async () =>
     "The standard approach guards shared state with a mutex and retries on contention. ".repeat(10),
+  prover: async () => ({
+    object: {
+      hasBreakageCase: true,
+      scenario: "A bursty producer overflows the unbounded baseline queue while the consumer stalls.",
+      violatedInvariant: "Queue memory stays bounded under bursty producers",
+      reasoning: "The baseline grows without bound; the repo mechanism rejects writes at capacity.",
+    },
+    cost: fakeCost,
+  }),
 };
 
 const pattern: CandidatePattern = {

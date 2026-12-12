@@ -588,6 +588,7 @@ async function runRepoIncrementalUpdate(
     minNovelty: options.minNovelty,
     skipNovelty: options.skipNovelty,
     thoroughNovelty: options.thoroughNovelty,
+    skipBreakageProof: options.noBreakageProof,
   });
 
   if (inc.status === "up_to_date") {
@@ -635,7 +636,7 @@ async function runNoveltyFilter(params: {
   exec: ExecutionConfig;
   budget: BudgetLedger;
   reporter: Reporter;
-}): Promise<{ kept: VerifiedPattern[]; dropped: DroppedPatternLog[] }> {
+}): Promise<{ kept: VerifiedPattern[]; dropped: DroppedPatternLog[]; breakageProofSkipped: boolean }> {
   if (params.options.skipNovelty) {
     params.reporter.warn("Skipping Stage 4 Novelty Gate (--skip-novelty). Output marked unverified.");
     const kept = params.mined.groundedPatterns.map((p) => ({
@@ -644,7 +645,7 @@ async function runNoveltyFilter(params: {
       blindBaselineSummary: "Skipped via --skip-novelty",
       audit: skippedNoveltyAudit(),
     }));
-    return { kept, dropped: [...params.mined.droppedByGrounder, ...params.mined.droppedBySemanticGrounder] };
+    return { kept, dropped: [...params.mined.droppedByGrounder, ...params.mined.droppedBySemanticGrounder], breakageProofSkipped: true };
   }
 
   params.reporter.info(
@@ -660,9 +661,13 @@ async function runNoveltyFilter(params: {
     minNovelty: params.options.minNovelty,
     groundingVerified: params.groundingMode === "verified_disk",
     thorough: params.options.thoroughNovelty,
+    operatingConstraints: params.mined.operatingConstraints,
+    edgeCaseTests: params.mined.edgeCaseTests,
+    skipBreakageProof: params.options.noBreakageProof,
   });
   return {
     kept: novelty.kept,
+    breakageProofSkipped: novelty.breakageProofSkipped,
     dropped: [...params.mined.droppedByGrounder, ...params.mined.droppedBySemanticGrounder, ...novelty.dropped],
   };
 }
@@ -681,6 +686,7 @@ function writeDistillReport(params: {
   partialOverlapPatterns?: DistillReport["partialOverlapPatterns"];
   keptPatterns?: VerifiedPattern[];
   noveltyGateSkipped?: boolean;
+  breakageProofSkipped?: boolean;
   signalBudgets?: SignalBudgetsReport;
 }): DistillReport {
   const report: DistillReport = {
@@ -694,6 +700,7 @@ function writeDistillReport(params: {
     minNovelty: params.minNovelty,
     noveltyGateSkipped: params.noveltyGateSkipped ?? false,
     semanticGroundingSkipped: params.mined.semanticGroundingSkipped,
+    breakageProofSkipped: params.breakageProofSkipped ?? false,
     ...(params.mined.semanticGroundingNotes.length > 0
       ? { semanticGroundingNotes: params.mined.semanticGroundingNotes }
       : {}),
@@ -837,6 +844,7 @@ function compileAndWriteSkill(params: {
   kept: VerifiedPattern[];
   dropped: DroppedPatternLog[];
   budget: BudgetLedger;
+  breakageProofSkipped?: boolean;
   signalBudgets?: SignalBudgetsReport;
 }): DistillReport {
   const files = params.kept.map((vp, idx) => ({
@@ -881,6 +889,7 @@ function compileAndWriteSkill(params: {
         partialOverlapPatterns,
         keptPatterns: params.kept,
         noveltyGateSkipped: params.kept.some((vp) => vp.audit.status === "skipped"),
+        ...(params.breakageProofSkipped !== undefined ? { breakageProofSkipped: params.breakageProofSkipped } : {}),
         ...(params.signalBudgets ? { signalBudgets: params.signalBudgets } : {}),
       });
     },
@@ -902,7 +911,7 @@ async function handleDistillMode(
     ingest = stage.ingest;
     if (stage.earlyExitCode !== undefined) return stage.earlyExitCode;
 
-    const { kept, dropped } = await runNoveltyFilter({
+    const { kept, dropped, breakageProofSkipped } = await runNoveltyFilter({
       mined: stage.mined,
       primaryLanguage: stage.profile.primaryLanguage,
       groundingMode: stage.groundingMode,
@@ -930,6 +939,7 @@ async function handleDistillMode(
         mined: stage.mined,
         patternsKept: 0,
         noveltyGateSkipped: options.skipNovelty,
+        breakageProofSkipped,
         dropped,
         budget,
         skillIndexTokens: 0,
@@ -948,6 +958,7 @@ async function handleDistillMode(
       mined: stage.mined,
       kept,
       dropped,
+      breakageProofSkipped,
       budget,
       ...(stage.signalBudgets ? { signalBudgets: stage.signalBudgets } : {}),
     });

@@ -1,9 +1,10 @@
 import { z } from "zod";
+import { BreakageCaseSchema } from "./breakage-proof";
 import { NoveltyDetailSchema, NoveltyJudgeOutputSchema, type VerifiedPattern } from "./novelty";
 import { RepoProfileSchema } from "./repo-profile";
 
 export const StageCostSchema = z.object({
-  stage: z.enum(["miner", "semantic_grounder", "novelty_baseline", "novelty_adversary", "novelty_judge", "merge_synthesizer", "incremental_updater"]),
+  stage: z.enum(["miner", "semantic_grounder", "novelty_baseline", "novelty_adversary", "novelty_judge", "breakage_prover", "merge_synthesizer", "incremental_updater"]),
   model: z.string(),
   inputTokens: z.number().int().nonnegative(),
   outputTokens: z.number().int().nonnegative(),
@@ -15,7 +16,7 @@ export const StageCostSchema = z.object({
 export const DroppedPatternLogSchema = z.object({
   patternId: z.string(),
   title: z.string(),
-  stage: z.enum(["grounder", "semantic_grounding", "novelty_gate", "merge_overflow"]),
+  stage: z.enum(["grounder", "semantic_grounding", "novelty_gate", "breakage_proof", "merge_overflow"]),
   reason: z.string(),
   noveltyScore: z.number().int().min(1).max(5).optional(),
   noveltyDetail: NoveltyDetailSchema.optional(),
@@ -78,11 +79,21 @@ export const MergedSourceInfoSchema = z.object({
 
 export const KeptNoveltyAuditSchema = z.object({
   patternId: z.string(),
-  audit: NoveltyJudgeOutputSchema.extend({ noveltyDetail: NoveltyDetailSchema }),
+  audit: NoveltyJudgeOutputSchema.extend({
+    noveltyDetail: NoveltyDetailSchema.optional(),
+    breakageCase: BreakageCaseSchema.optional(),
+  }),
 });
 export function collectKeptNoveltyAudits(patterns: VerifiedPattern[]): z.infer<typeof KeptNoveltyAuditSchema>[] {
-  return patterns.flatMap(({ pattern, audit }) => audit.status !== "skipped" && audit.noveltyDetail
-    ? [{ patternId: pattern.id, audit: { ...audit, noveltyDetail: audit.noveltyDetail } }]
+  return patterns.flatMap(({ pattern, audit }) => audit.status !== "skipped" && (audit.noveltyDetail || audit.breakageCase)
+    ? [{
+        patternId: pattern.id,
+        audit: {
+          ...audit,
+          ...(audit.noveltyDetail ? { noveltyDetail: audit.noveltyDetail } : {}),
+          ...(audit.breakageCase ? { breakageCase: audit.breakageCase } : {}),
+        },
+      }]
     : []);
 }
 
@@ -97,6 +108,7 @@ export const DistillReportSchema = z.object({
   minNovelty: z.number().int().min(1).max(5).optional(),
   noveltyGateSkipped: z.boolean().optional(),
   semanticGroundingSkipped: z.boolean().optional(),
+  breakageProofSkipped: z.boolean().optional(),
   semanticGroundingNotes: z.array(SemanticGroundingNoteSchema).optional(),
   totalCandidatesExtracted: z.number().int().nonnegative(),
   groundingFailures: z.number().int().nonnegative(),
