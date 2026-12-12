@@ -22,7 +22,56 @@ export interface IngestResult {
   profile: RepoProfile;
   files: DiscoveredFile[];
   isGitRepo: boolean;
+  /** Effective metadata history depth after deepening (remote clones only). */
+  gitHistoryDepth?: number | undefined;
   cleanup: () => void;
+}
+
+/** Bound for metadata-only history deepening after a shallow clone. */
+export const METADATA_DEPTH_BOUND = 5000;
+
+/**
+ * Deepens a shallow clone's commit metadata (subjects, trees, touched
+ * paths) up to `bound` commits while keeping blob fetching lazy via the
+ * clone's blob:none filter. Non-shallow repos are left untouched. Fetch
+ * failures degrade to the current depth instead of failing ingest.
+ */
+export async function deepenGitHistory(
+  repoRoot: string,
+  bound: number,
+): Promise<{ depth: number; deepened: boolean }> {
+  const countCommits = async (): Promise<number> => {
+    const res = await runGitAsync(["rev-list", "--count", "HEAD"], repoRoot);
+    const parsed = Number.parseInt(res.stdout, 10);
+    return res.ok && Number.isFinite(parsed) ? parsed : 0;
+  };
+
+  const shallow = await runGitAsync(["rev-parse", "--is-shallow-repository"], repoRoot);
+  if (!shallow.ok || shallow.stdout !== "true") {
+    return { depth: await countCommits(), deepened: false };
+  }
+
+  const current = await countCommits();
+  if (current >= bound) {
+    return { depth: current, deepened: false };
+  }
+
+  const remotes = await runGitAsync(["remote"], repoRoot);
+  const remote = remotes.ok ? remotes.stdout.split("\n").map((r) => r.trim()).filter(Boolean)[0] : undefined;
+  if (!remote) {
+    return { depth: current, deepened: false };
+  }
+
+  const fetched = await runGitAsync(
+    ["fetch", `--deepen=${bound - current}`, "--filter=blob:none", "--no-tags", remote],
+    repoRoot,
+  );
+  if (!fetched.ok) {
+    console.warn(`[ingest] history deepening failed, continuing at depth ${current}: ${fetched.stderr}`);
+    return { depth: current, deepened: false };
+  }
+
+  return { depth: Math.min(bound, await countCommits()), deepened: true };
 }
 
 const IGNORED_DIRS = [
@@ -223,6 +272,7 @@ export async function ingestRepository(options: {
   let repoRoot: string;
   let tempDir: string | null = null;
   let activeCloneProc: ReturnType<typeof Bun.spawn> | null = null;
+  let gitHistoryDepth: number | undefined;
 
   const cleanupTemp = () => {
     if (activeCloneProc) {
@@ -263,6 +313,14 @@ export async function ingestRepository(options: {
       throw new Error(`Failed to clone repository "${options.source}": ${clone.stderr}`);
     }
     repoRoot = tempDir;
+
+    // Deepen commit metadata (blob:none keeps blobs lazy) so git mining
+    // sees architectural history beyond the shallow window.
+    const deepened = await deepenGitHistory(
+      repoRoot,
+      Math.max(options.gitDepth, METADATA_DEPTH_BOUND),
+    );
+    gitHistoryDepth = deepened.depth;
   } else {
     repoRoot = resolve(options.source);
     if (!existsSync(repoRoot) || !statSync(repoRoot).isDirectory()) {
@@ -453,7 +511,15 @@ export async function ingestRepository(options: {
       },
     };
 
-    return { repoRoot, analysisRoot, profile, files, isGitRepo, cleanup };
+    return {
+      repoRoot,
+      analysisRoot,
+      profile,
+      files,
+      isGitRepo,
+      ...(gitHistoryDepth !== undefined ? { gitHistoryDepth } : {}),
+      cleanup,
+    };
   } catch (err) {
     cleanup();
     throw err;

@@ -35,7 +35,7 @@ import { partitionByEvalGate, runEvalGateIfEnabled, type EvalGateOutcome } from 
 import { skippedNoveltyAudit, type VerifiedPattern } from "../src/schemas/novelty";
 import type { PatternEvolution } from "../src/schemas/git-evolution";
 import type { RepoProfile } from "../src/schemas/repo-profile";
-import { collectKeptNoveltyAudits, collectPatternEvolutionEntries, type DistillReport, type DroppedPatternLog, type EvalGateReport, type GroundingMode, type SignalBudgetsReport } from "../src/schemas/report";
+import { collectKeptNoveltyAudits, collectPatternEvolutionEntries, type DistillReport, type DroppedPatternLog, type EvalGateReport, type GitHistoryReport, type GroundingMode, type SignalBudgetsReport } from "../src/schemas/report";
 
 function buildUngroundedProfile(findingsFile: string, nameOverride?: string): RepoProfile {
   const base = basename(findingsFile, extname(findingsFile));
@@ -701,6 +701,7 @@ function writeDistillReport(params: {
   breakageProofSkipped?: boolean;
   evalGate?: EvalGateReport | undefined;
   signalBudgets?: SignalBudgetsReport;
+  gitHistory?: GitHistoryReport;
 }): DistillReport {
   const report: DistillReport = {
     version: "1.0",
@@ -710,6 +711,7 @@ function writeDistillReport(params: {
     outputPath: params.outSkillDir,
     groundingMode: params.groundingMode,
     ...(params.signalBudgets ? { signalBudgets: params.signalBudgets } : {}),
+    ...(params.gitHistory ? { gitHistory: params.gitHistory } : {}),
     minNovelty: params.minNovelty,
     noveltyGateSkipped: params.noveltyGateSkipped ?? false,
     semanticGroundingSkipped: params.mined.semanticGroundingSkipped,
@@ -765,6 +767,7 @@ type MiningStageResult =
       mined: MiningResult;
       groundingMode: GroundingMode;
       signalBudgets?: SignalBudgetsReport;
+      gitHistory?: GitHistoryReport;
     };
 
 async function runRepoOrFindingsMining(
@@ -828,6 +831,7 @@ async function runRepoOrFindingsMining(
       mined,
       groundingMode: "verified_disk",
       signalBudgets: { ...budgets, maxFiles: options.maxFiles },
+      ...(bundle.gitHistory ? { gitHistory: bundle.gitHistory } : {}),
     };
   }
 
@@ -916,6 +920,7 @@ function compileAndWriteSkill(params: {
   evalGate?: EvalGateReport | undefined;
   breakageProofSkipped?: boolean;
   signalBudgets?: SignalBudgetsReport;
+  gitHistory?: GitHistoryReport;
 }): DistillReport {
   const { files, skillMd, skillIndexTokens, partialOverlapPatterns } = renderSkillFiles(params);
 
@@ -941,6 +946,7 @@ function compileAndWriteSkill(params: {
         ...(params.breakageProofSkipped !== undefined ? { breakageProofSkipped: params.breakageProofSkipped } : {}),
         evalGate: params.evalGate,
         ...(params.signalBudgets ? { signalBudgets: params.signalBudgets } : {}),
+        ...(params.gitHistory ? { gitHistory: params.gitHistory } : {}),
       });
     },
   });
@@ -1093,6 +1099,7 @@ async function handleDistillMode(
         skillIndexTokens: 0,
         evalGate: evalGateReport,
         ...(stage.signalBudgets ? { signalBudgets: stage.signalBudgets } : {}),
+        ...(stage.gitHistory ? { gitHistory: stage.gitHistory } : {}),
       });
       reporter.error("Zero patterns passed verification. Wrote distill-report.json.");
       return 4;
@@ -1111,6 +1118,7 @@ async function handleDistillMode(
       budget,
       evalGate: evalGateReport,
       ...(stage.signalBudgets ? { signalBudgets: stage.signalBudgets } : {}),
+      ...(stage.gitHistory ? { gitHistory: stage.gitHistory } : {}),
     });
 
     reporter.printReport(report);

@@ -38,6 +38,21 @@ export const SignalCommitSchema = z.object({
   diff: z.string(),
 });
 
+/** Deep-history hotspot summary recorded when git mining runs. */
+export const GitHistorySchema = z.object({
+  /** Commits scanned from (possibly deepened) metadata history. */
+  depth: z.number().int().nonnegative(),
+  hotspotFiles: z.array(
+    z.object({
+      path: z.string(),
+      /** Fix-subject commits touching the file across the scanned history. */
+      churn: z.number().int().nonnegative(),
+      /** Stage 2 craft density for the file (complexity proxy). */
+      complexity: z.number().nonnegative(),
+    }),
+  ),
+});
+
 export const SignalBundleSchema = z.object({
   profile: RepoProfileSchema,
   totalTokens: z.number().int().nonnegative(),
@@ -64,11 +79,13 @@ export const SignalBundleSchema = z.object({
       truncatedFiles: z.number().int().nonnegative(),
     })
     .optional(),
+  gitHistory: GitHistorySchema.optional(),
 });
 
 export type SignalFile = z.infer<typeof SignalFileSchema>;
 export type ScoreBreakdown = z.infer<typeof ScoreBreakdownSchema>;
 export type SignalCommit = z.infer<typeof SignalCommitSchema>;
+export type GitHistory = z.infer<typeof GitHistorySchema>;
 export type SignalBundle = z.infer<typeof SignalBundleSchema>;
 export type RepoSkeleton = NonNullable<SignalBundle["skeleton"]>;
 export type SkeletonFile = RepoSkeleton["files"][number];

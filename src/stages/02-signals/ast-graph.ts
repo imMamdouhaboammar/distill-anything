@@ -988,10 +988,15 @@ export async function extractCoreArchitectureFiles(params: {
   maxFiles: number;
   tokenBudget: number;
   analysisRoot?: string;
-}): Promise<{ selected: SignalFile[]; coreFilePaths: Set<string> }> {
+}): Promise<{
+  selected: SignalFile[];
+  coreFilePaths: Set<string>;
+  /** Craft density per source file (complexity proxy for git hotspot scoring). */
+  fileComplexity: Map<string, number>;
+}> {
   const sourceFiles = params.files.filter((f) => !f.isTest && f.language !== "markdown");
   if (sourceFiles.length === 0 || params.maxFiles <= 0 || params.tokenBudget <= 0) {
-    return { selected: [], coreFilePaths: new Set() };
+    return { selected: [], coreFilePaths: new Set(), fileComplexity: new Map() };
   }
 
   const knownPaths = new Set(sourceFiles.map((f) => f.relPath));
@@ -1053,6 +1058,7 @@ export async function extractCoreArchitectureFiles(params: {
     typePenalty: number;
     boilerplatePenalty: number;
   }> = [];
+  const fileComplexity = new Map<string, number>();
   for (const f of sourceFiles) {
     const stats = fileStats.get(f.relPath) ?? { craftNodes: 0, exportedTypes: 0, controlFlowNodes: 0 };
     let craftNodes = stats.craftNodes;
@@ -1071,6 +1077,7 @@ export async function extractCoreArchitectureFiles(params: {
     const fanIn = fanInCount.get(f.relPath) ?? 0;
     const craftDensity = f.loc > 0 ? (craftNodes / f.loc) * 100 : 0;
     const callDepth = fileCallDepths.get(f.relPath) ?? 0;
+    fileComplexity.set(f.relPath, craftDensity);
 
     let boilerplatePenalty = 0;
     const nonEmptyLines = f.content.split("\n").filter((l) => l.trim().length > 0);
@@ -1155,5 +1162,5 @@ export async function extractCoreArchitectureFiles(params: {
     usedTokens += tokenCount;
   }
 
-  return { selected, coreFilePaths };
+  return { selected, coreFilePaths, fileComplexity };
 }
