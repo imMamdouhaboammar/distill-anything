@@ -35,11 +35,36 @@ test("uncertainty, malformed output, and provider errors fail closed", async () 
 });
 
 test("never truncates inputs for publication screening or infers tool grants", async () => {
+  const grantPrompts: string[] = [];
+  await expect(screenOutbound(
+    [{ relativePath: "SKILL.md", content: "---\nallowed-tools: Bash\n---\nExample." }],
+    scanner("no_findings", grantPrompts),
+  )).rejects.toThrow("declined");
+  expect(grantPrompts).toEqual([]);
+});
+
+test("screens oversized records in chunks with complete coverage", async () => {
+  const prompts: string[] = [];
+  const content = "bounded queue ".repeat(30_000);
+  await screenOutbound([{ relativePath: "distill-report.json", content }], scanner("no_findings", prompts));
+  expect(prompts.length).toBeGreaterThan(1);
+  const screened = prompts.flatMap((prompt) => JSON.parse(prompt) as { relativePath: string; content: string }[]);
+  expect(screened.map((record) => record.content).join("")).toBe(content);
+  expect(screened.every((record) => record.relativePath.startsWith("distill-report.json (part "))).toBe(true);
+});
+
+test("a flagged chunk blocks publication even when earlier chunks clear", async () => {
   const prompts: string[] = [];
   const config = scanner("no_findings", prompts);
-  await expect(screenOutbound([{ relativePath: "SKILL.md", content: "bounded queue ".repeat(30_000) }], config))
-    .rejects.toThrow("coverage limit");
-  await expect(screenOutbound([{ relativePath: "SKILL.md", content: "---\nallowed-tools: Bash\n---\nExample." }], config))
-    .rejects.toThrow("declined");
-  expect(prompts).toEqual([]);
+  let calls = 0;
+  config.llmCall = (async (params: { prompt: string }) => {
+    prompts.push(params.prompt);
+    calls += 1;
+    return { object: { disposition: calls === 2 ? "flagged" : "no_findings" }, cost: { stage: "injection_scan", model: "fake", inputTokens: 0, outputTokens: 0, costUsd: 0, durationMs: 0 } };
+  }) as OutboundScreen["llmCall"];
+  await expect(screenOutbound(
+    [{ relativePath: "distill-report.json", content: "bounded queue ".repeat(30_000) }],
+    config,
+  )).rejects.toThrow("did not clear");
+  expect(calls).toBe(2);
 });
