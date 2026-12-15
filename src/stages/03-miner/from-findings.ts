@@ -107,6 +107,7 @@ export async function extractPatternsFromFindings(params: FromFindingsParams): P
         ? { kept: grounded.groundedPatterns, dropped: [], notes: [] }
         : await verifyPatternsSemantically({
             patterns: grounded.groundedPatterns,
+            analysisRoot: params.analysisRoot,
             modelId: params.modelId,
             reasoningEffort: params.reasoningEffort,
             codexPath: params.codexPath,

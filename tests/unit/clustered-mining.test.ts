@@ -298,12 +298,16 @@ describe("minePatterns clustered mode", () => {
         return llmResult(params.prompt.includes("src/auth/login.ts") ? [makePattern({})] : [makeBillingPattern()]);
       }) as FakeLlm,
     });
+    // Each partial billing verdict gets one widened-context second pass
+    // (#238), hence the doubled semantic_grounder calls after billing mines.
     expect(seen).toEqual([
       "miner",
       "semantic_grounder",
       "miner",
       "semantic_grounder",
+      "semantic_grounder",
       "miner",
+      "semantic_grounder",
       "semantic_grounder",
     ]);
     expect(result.groundedPatterns.map((pattern) => pattern.id)).toEqual(["session-token-issuance"]);

@@ -224,6 +224,7 @@ async function mineBundleView(
         ? { kept: scoped, dropped: [], notes: [] }
         : await verifyPatternsSemantically({
             patterns: scoped,
+            analysisRoot: params.analysisRoot,
             modelId: params.modelId,
             reasoningEffort: params.reasoningEffort,
             codexPath: params.codexPath,
@@ -802,6 +803,7 @@ async function minePatternsCore(params: MineParams): Promise<MiningResult> {
         ? { kept: testPass.groundedPatterns, dropped: [], notes: [] }
         : await verifyPatternsSemantically({
             patterns: testPass.groundedPatterns,
+            analysisRoot: params.analysisRoot,
             modelId: params.modelId,
             reasoningEffort: params.reasoningEffort,
             codexPath: params.codexPath,

@@ -97,6 +97,28 @@ function fakeVerdictCall(verdict: Verdict, capture?: { prompts: string[]; stages
   }) as typeof callStructuredLlm;
 }
 
+function fakeVerdictSequence(verdicts: Verdict[], capture?: { prompts: string[]; stages: string[]; bounds: number[] }) {
+  let call = 0;
+  return (async (params: Parameters<typeof callStructuredLlm>[0]) => {
+    capture?.prompts.push(params.prompt);
+    capture?.stages.push(params.stage);
+    capture?.bounds.push(params.maxOutputTokens);
+    const verdict = verdicts[Math.min(call, verdicts.length - 1)]!;
+    call += 1;
+    return {
+      object: { verdict, justification: `Verifier says ${verdict} on call ${call}.` },
+      cost: {
+        stage: "semantic_grounder",
+        model: "anthropic:claude-sonnet-4-5",
+        inputTokens: 100,
+        outputTokens: 50,
+        costUsd: 0.001,
+        durationMs: 10,
+      },
+    };
+  }) as typeof callStructuredLlm;
+}
+
 function makeMockBundle(): SignalBundle {
   return {
     profile: {
@@ -175,6 +197,85 @@ describe("verifyPatternsSemantically", () => {
     expect(result.notes).toHaveLength(1);
     expect(result.notes[0]?.patternId).toBe("bounded-ring-buffer");
     expect(result.notes[0]?.justification).toContain("partial");
+  });
+
+  it("keeps a partial pattern when the widened-context pass implements the claim (#238)", async () => {
+    const capture = { prompts: [] as string[], stages: [] as string[], bounds: [] as number[] };
+    const pattern = makePattern({});
+    const result = await verifyPatternsSemantically({
+      patterns: [pattern],
+      analysisRoot: fixtureDir,
+      modelId: "anthropic:claude-sonnet-4-5",
+      budget: new BudgetLedger(2.0),
+      llmCall: fakeVerdictSequence(["partial", "implements"], capture),
+    });
+
+    expect(result.kept).toHaveLength(1);
+    expect(result.dropped).toHaveLength(0);
+    // Published evidence is unchanged: widening informs the verdict only.
+    expect(result.kept[0]?.citations).toEqual(pattern.citations);
+    expect(capture.stages).toEqual(["semantic_grounder", "semantic_grounder"]);
+    // The second prompt shows disk lines outside the cited 8-14 range
+    // (the constructor's pre-allocation at line 6) under a widened header.
+    expect(capture.prompts[0]).not.toContain("this.buf = new Array(cap);");
+    expect(capture.prompts[1]).toContain("this.buf = new Array(cap);");
+    expect(capture.prompts[1]).toContain("ring.ts:1-15");
+    // The rescue is measurable in the report notes.
+    expect(result.notes).toHaveLength(1);
+    expect(result.notes[0]?.justification).toContain("widened");
+  });
+
+  it("still drops a partial pattern when the widened excerpt does not implement the claim (#238)", async () => {
+    const capture = { prompts: [] as string[], stages: [] as string[], bounds: [] as number[] };
+    const result = await verifyPatternsSemantically({
+      patterns: [makePattern({})],
+      analysisRoot: fixtureDir,
+      modelId: "anthropic:claude-sonnet-4-5",
+      budget: new BudgetLedger(2.0),
+      llmCall: fakeVerdictSequence(["partial", "partial"], capture),
+    });
+
+    expect(result.kept).toHaveLength(0);
+    expect(result.dropped).toHaveLength(1);
+    expect(result.dropped[0]?.reason).toContain("partially supports");
+    expect(result.dropped[0]?.reason).toContain("widened");
+    expect(capture.stages).toHaveLength(2);
+    expect(result.notes).toHaveLength(1);
+  });
+
+  it("does not widen does_not_implement verdicts (#238)", async () => {
+    const capture = { prompts: [] as string[], stages: [] as string[], bounds: [] as number[] };
+    const result = await verifyPatternsSemantically({
+      patterns: [makePattern({})],
+      analysisRoot: fixtureDir,
+      modelId: "anthropic:claude-sonnet-4-5",
+      budget: new BudgetLedger(2.0),
+      llmCall: fakeVerdictSequence(["does_not_implement", "implements"], capture),
+    });
+
+    expect(result.kept).toHaveLength(0);
+    expect(result.dropped).toHaveLength(1);
+    expect(capture.stages).toHaveLength(1);
+  });
+
+  it("skips the widened pass when the cited file cannot be re-read from disk (#238)", async () => {
+    const capture = { prompts: [] as string[], stages: [] as string[], bounds: [] as number[] };
+    const pattern = makePattern({});
+    const missing = {
+      ...pattern,
+      citations: [{ ...pattern.citations[0]!, filePath: "gone.ts" }],
+    };
+    const result = await verifyPatternsSemantically({
+      patterns: [missing],
+      analysisRoot: fixtureDir,
+      modelId: "anthropic:claude-sonnet-4-5",
+      budget: new BudgetLedger(2.0),
+      llmCall: fakeVerdictSequence(["partial", "implements"], capture),
+    });
+
+    expect(result.kept).toHaveLength(0);
+    expect(result.dropped).toHaveLength(1);
+    expect(capture.stages).toHaveLength(1);
   });
 
   it("drops does_not_implement verdicts at the semantic_grounding stage", async () => {

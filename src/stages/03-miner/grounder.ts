@@ -46,43 +46,56 @@ export function computeOverlapRatio(a: string, b: string): number {
   return matches / Math.max(wordsA.length, wordsB.length);
 }
 
-function verifyCitation(
-  citation: EvidenceCitation,
+/**
+ * Safely re-reads a cited file's normalized lines from disk under
+ * analysisRoot, with the same containment checks the grounder applies.
+ * Shared by citation verification and the semantic grounder's widened pass.
+ */
+export function readCitationFileLines(
+  filePath: string,
   analysisRoot: string,
-): { ok: true; citation: EvidenceCitation } | { ok: false; reason: string } {
+): { ok: true; lines: string[] } | { ok: false; reason: string } {
   const root = resolve(analysisRoot);
   const normalizedRoot = root.endsWith(sep) ? root : `${root}${sep}`;
-  const targetPath = resolve(root, citation.filePath);
+  const targetPath = resolve(root, filePath);
 
   if (targetPath !== root && !targetPath.startsWith(normalizedRoot)) {
-    return { ok: false, reason: `Path escapes analysisRoot: ${citation.filePath}` };
+    return { ok: false, reason: `Path escapes analysisRoot: ${filePath}` };
   }
   if (!existsSync(targetPath)) {
-    return { ok: false, reason: `File not found: ${citation.filePath}` };
+    return { ok: false, reason: `File not found: ${filePath}` };
   }
 
   // Existence is not readability: a directory or unreadable target must become
   // a failed citation here instead of throwing and aborting the whole pass.
-  let rawText: string;
   try {
     const physicalRoot = realpathSync(root);
     const physicalTarget = realpathSync(targetPath);
     const physicalPrefix = physicalRoot.endsWith(sep) ? physicalRoot : `${physicalRoot}${sep}`;
     if (!physicalTarget.startsWith(physicalPrefix)) {
-      return { ok: false, reason: `Path escapes analysisRoot: ${citation.filePath}` };
+      return { ok: false, reason: `Path escapes analysisRoot: ${filePath}` };
     }
     if (!statSync(physicalTarget).isFile()) {
-      return { ok: false, reason: `Not a regular file: ${citation.filePath}` };
+      return { ok: false, reason: `Not a regular file: ${filePath}` };
     }
-    rawText = readFileSync(physicalTarget, "utf8");
+    return { ok: true, lines: normalizeLines(readFileSync(physicalTarget, "utf8")) };
   } catch (err) {
     return {
       ok: false,
-      reason: `Unreadable file: ${citation.filePath} (${err instanceof Error ? err.message : String(err)})`,
+      reason: `Unreadable file: ${filePath} (${err instanceof Error ? err.message : String(err)})`,
     };
   }
+}
 
-  const fileLines = normalizeLines(rawText);
+function verifyCitation(
+  citation: EvidenceCitation,
+  analysisRoot: string,
+): { ok: true; citation: EvidenceCitation } | { ok: false; reason: string } {
+  const read = readCitationFileLines(citation.filePath, analysisRoot);
+  if (!read.ok) {
+    return read;
+  }
+  const fileLines = read.lines;
   const snippetNorm = normalizeLines(citation.verbatimSnippet).join("\n");
   const hasExplicitRange =
     citation.startLine !== undefined &&
