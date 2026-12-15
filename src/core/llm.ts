@@ -372,14 +372,56 @@ async function executeCodexCall(
   }
 }
 
+export class StructuredParseError extends Error {
+  constructor(
+    public readonly stage: StageCost["stage"],
+    public readonly attempts: number,
+    cause: unknown,
+  ) {
+    super(
+      `Structured output for stage "${stage}" failed JSON/schema validation after ${attempts} attempts: ${cause instanceof Error ? cause.message : String(cause)}`,
+    );
+    this.name = "StructuredParseError";
+    this.cause = cause;
+  }
+}
+
+const MAX_PARSE_REPAIR_ATTEMPTS = 2;
+
+function mergeStageCosts(a: StageCost, b: StageCost): StageCost {
+  return {
+    stage: a.stage,
+    model: a.model,
+    inputTokens: a.inputTokens + b.inputTokens,
+    outputTokens: a.outputTokens + b.outputTokens,
+    costUsd: a.costUsd + b.costUsd,
+    durationMs: a.durationMs + b.durationMs,
+    ...(a.estimated || b.estimated ? { estimated: true } : {}),
+  };
+}
+
 export async function callStructuredLlm<T extends z.ZodTypeAny>(
   params: BaseLlmCallParams & { schema: T },
 ): Promise<{ object: z.infer<T>; cost: StageCost }> {
   // SAFETY: zodToJsonSchema always returns a JSON Schema object for any ZodTypeAny input.
   const jsonSchema = zodToJsonSchema(params.schema, { $refStrategy: "none" }) as Record<string, unknown>;
-  const { text, cost } = await executeCodexCall({ ...params, jsonSchema });
-  const parsed = params.schema.parse(normalizeCodexValue(JSON.parse(text), params.schema));
-  return { object: parsed, cost };
+  let prompt = params.prompt;
+  let totalCost: StageCost | undefined;
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= MAX_PARSE_REPAIR_ATTEMPTS; attempt += 1) {
+    const { text, cost } = await executeCodexCall({ ...params, prompt, jsonSchema });
+    totalCost = totalCost ? mergeStageCosts(totalCost, cost) : cost;
+    try {
+      const parsed = params.schema.parse(normalizeCodexValue(JSON.parse(text), params.schema));
+      return { object: parsed, cost: totalCost };
+    } catch (error) {
+      lastError = error;
+      if (attempt === MAX_PARSE_REPAIR_ATTEMPTS) break;
+      const detail = (error instanceof Error ? error.message : String(error)).slice(0, 500);
+      prompt = `${params.prompt}\n\nYour previous response failed validation: ${detail}\nReturn only valid JSON matching the schema, with no extra text.`;
+    }
+  }
+  throw new StructuredParseError(params.stage, MAX_PARSE_REPAIR_ATTEMPTS + 1, lastError);
 }
 
 export async function callTextLlm(
