@@ -82,6 +82,35 @@ describe("Skill Compiler hard token caps", () => {
     expect(markdown).toContain("## Pattern Decision Table");
   });
 
+  it("fits a 16-pattern kept set within the cap without dropping patterns (#241)", () => {
+    const patterns = Array.from({ length: 16 }, (_, i) => {
+      const vp = makeVerifiedPattern(i + 1);
+      return {
+        ...vp,
+        pattern: {
+          ...vp.pattern,
+          title: `Deterministic Shard Partitioning With Epoch Reclamation For Contended Hot Paths Variant ${i + 1}`,
+          whenToApply: [
+            "When profiling shows sustained lock contention across many worker threads on shared mutable state during peak concurrent load windows",
+          ],
+          antiTriggers: [
+            "Do not apply when the workload is single threaded or contention stays negligible under measured production traffic patterns",
+          ],
+        },
+      };
+    });
+    const { markdown, tokenCount } = renderSkillIndex({
+      profile: mockProfile,
+      operatingConstraints: ["Sub-millisecond p99 latency under 10k concurrent streams"],
+      patterns,
+    });
+    expect(tokenCount).toBeLessThanOrEqual(1200);
+    for (let i = 1; i <= 16; i++) {
+      const num = String(i).padStart(2, "0");
+      expect(markdown).toContain(`references/patterns/${num}-pattern-${i}.md`);
+    }
+  });
+
   it("enforces references/patterns/*.md <= 900 tokens by trimming long snippets", () => {
     const vp = makeVerifiedPattern(1, true);
     const { markdown, tokenCount } = renderPatternFile(vp, "typescript");

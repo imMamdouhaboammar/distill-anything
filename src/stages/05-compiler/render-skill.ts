@@ -39,6 +39,7 @@ function buildSkillMarkdown(params: {
   patterns: VerifiedPattern[];
   routingIndex: RoutingIndex;
   maxCellWords?: number;
+  titleWords?: number;
   includeQuickRules: boolean;
   quickRulesLimit?: number;
   docConflicts?: DocConflictFinding[] | undefined;
@@ -52,7 +53,7 @@ function buildSkillMarkdown(params: {
   groundingMode?: GroundingMode;
   semanticGroundingSkipped?: boolean;
 }): string {
-  const { profile, operatingConstraints, patterns, routingIndex, descriptionConstraintWords, maxCellWords, includeQuickRules, quickRulesLimit, docConflicts, conflictLimit, battleScars, battleScarsLimit, unverified, groundingMode, semanticGroundingSkipped } = params;
+  const { profile, operatingConstraints, patterns, routingIndex, descriptionConstraintWords, maxCellWords, titleWords, includeQuickRules, quickRulesLimit, docConflicts, conflictLimit, battleScars, battleScarsLimit, unverified, groundingMode, semanticGroundingSkipped } = params;
   const topCategories = Array.from(new Set(patterns.map((p) => p.pattern.category))).slice(0, 3).join(", ");
   const constraintsSummary = limitWords(operatingConstraints[0] ?? "high reliability or performance is required", descriptionConstraintWords ?? 16);
 
@@ -66,10 +67,12 @@ function buildSkillMarkdown(params: {
       ? limitWords(vp.pattern.antiTriggers[0] ?? "", maxCellWords)
       : (vp.pattern.antiTriggers[0] ?? "").replace(/\|/g, "/").replace(/\s+/g, " ").trim();
     // Title is schema-free text: normalize pipes/line breaks like the trigger cells so the 6-column table cannot break.
-    const title = vp.pattern.title.replace(/\|/g, "/").replace(/\s+/g, " ").trim();
+    const fullTitle = vp.pattern.title.replace(/\|/g, "/").replace(/\s+/g, " ").trim();
+    const title = titleWords ? limitWords(fullTitle, titleWords) : fullTitle;
     const route = routingIndex.patterns[idx]?.routes[0];
+    const insteadUseText = (route?.insteadUseTitle ?? route?.insteadUsePatternId ?? "").replace(/\|/g, "/").replace(/\s+/g, " ").trim();
     const insteadUse = route?.insteadUsePatternId && route.insteadUseReference
-      ? `[${(route.insteadUseTitle ?? route.insteadUsePatternId).replace(/\|/g, "/").replace(/\s+/g, " ").trim()}](${route.insteadUseReference})`
+      ? `[${titleWords ? limitWords(insteadUseText, titleWords) : insteadUseText}](${route.insteadUseReference})`
       : "—";
     return `| ${title} | \`${vp.pattern.category}\` | ${trigger} | ${anti} | ${insteadUse} | [\`${filename}\`](references/patterns/${filename}) |`;
   });
@@ -252,6 +255,27 @@ export function renderSkillIndex(params: {
         includeQuickRules: false,
         conflictLimit,
         battleScarsLimit: 0,
+      });
+      const tokens = countTokens(markdown);
+      if (tokens <= SKILL_INDEX_HARD_CAP) {
+        return { markdown, tokenCount: tokens, routingIndex };
+      }
+    }
+  }
+
+  // Pass 5: Shorten decision-table titles and Instead Use link text (full
+  // titles stay in the pattern files) so large kept sets fit without
+  // dropping patterns.
+  for (const titleWords of [6, 4, 3]) {
+    for (const words of [8, 6]) {
+      markdown = buildSkillMarkdown({
+        ...renderParams,
+        maxCellWords: words,
+        titleWords,
+        includeQuickRules: false,
+        conflictLimit: 0,
+        battleScarsLimit: 0,
+        descriptionConstraintWords: 8,
       });
       const tokens = countTokens(markdown);
       if (tokens <= SKILL_INDEX_HARD_CAP) {
