@@ -40,7 +40,7 @@ runs:
         DISTILL_SUBPATH: "${{ inputs.subpath }}"
         DISTILL_MAX_BUDGET: "${{ inputs.max-budget }}"
       run: bun run "$ACTION_ROOT/scripts/action-run.ts"
-    - uses: actions/upload-artifact@v4
+    - uses: actions/upload-artifact@v7
       with:
         name: distill-skill
         path: "${{ steps.distill.outputs.artifact-path }}"
